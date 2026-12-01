@@ -4,7 +4,7 @@ IntentFlow is an intent-driven workflow automation web application built for **S
 
 ## Technology Stack
 
-- **Backend:** Node.js, Express.js (ES Modules), Mongoose (MongoDB Atlas), Google Gen AI SDK (`@google/genai`), dotenv, cors, nodemon
+- **Backend:** Node.js, Express.js (ES Modules), Mongoose (MongoDB Atlas), Google Gen AI SDK (`@google/genai`), Zod, dotenv, cors, nodemon
 - **Frontend:** Planned under `frontend/`
 
 ## Project Structure
@@ -37,9 +37,12 @@ IntentFlow/
 │   │   │   └── error.middleware.js
 │   │   ├── services/
 │   │   │   ├── intent/
+│   │   │   │   ├── ambiguity.service.js
 │   │   │   │   ├── intent.prompt.js
 │   │   │   │   ├── intent.schema.js
-│   │   │   │   └── intent.service.js
+│   │   │   │   ├── intent.service.js
+│   │   │   │   ├── intent.validator.js
+│   │   │   │   └── semantic.validator.js
 │   │   │   ├── planner/
 │   │   │   ├── risk/
 │   │   │   ├── workflow/
