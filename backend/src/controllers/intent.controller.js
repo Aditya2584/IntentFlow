@@ -1,3 +1,5 @@
+import { extractIntent } from '../services/intent/intent.service.js';
+
 const MAX_COMMAND_LENGTH = 2000;
 
 function createValidationError(message) {
@@ -8,9 +10,9 @@ function createValidationError(message) {
 
 /**
  * POST /api/intent
- * Validate and accept a natural language command from the user.
+ * Validate a natural-language command and extract its structured intent via Gemini.
  */
-export function receiveIntent(req, res, next) {
+export async function receiveIntent(req, res, next) {
   try {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
       throw createValidationError('Request body must be a valid JSON object.');
@@ -36,11 +38,14 @@ export function receiveIntent(req, res, next) {
       throw createValidationError(`Field "command" must not exceed ${MAX_COMMAND_LENGTH} characters.`);
     }
 
+    const extractedIntent = await extractIntent(trimmedCommand);
+
     res.status(200).json({
       status: 'success',
-      message: 'User objective received successfully',
+      message: 'Intent extracted successfully',
       data: {
         command: trimmedCommand,
+        extractedIntent,
         receivedAt: new Date().toISOString(),
       },
     });

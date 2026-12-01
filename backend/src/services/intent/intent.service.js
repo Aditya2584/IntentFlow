@@ -1,0 +1,187 @@
+import { ApiError, FinishReason } from '@google/genai';
+import { getGeminiClient, getGeminiModel } from '../../config/gemini.js';
+import { intentSchema } from './intent.schema.js';
+import { INTENT_SYSTEM_INSTRUCTION } from './intent.prompt.js';
+
+const BLOCKED_FINISH_REASONS = new Set([
+  FinishReason.SAFETY,
+  FinishReason.RECITATION,
+  FinishReason.LANGUAGE,
+  FinishReason.BLOCKLIST,
+  FinishReason.PROHIBITED_CONTENT,
+  FinishReason.SPII,
+  FinishReason.IMAGE_SAFETY,
+]);
+
+const REQUIRED_ROOT_KEYS = [
+  'intent',
+  'entity',
+  'filters',
+  'operations',
+  'delivery',
+  'clarification_needed',
+  'clarification_question',
+  'unsupported_requirements',
+  'interpretation_summary',
+];
+
+function createServiceError(message, statusCode) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+}
+
+function isNetworkError(error) {
+  const code = error?.code || error?.cause?.code || '';
+  const msg = (error?.message || '').toLowerCase();
+
+  return (
+    ['ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(code) ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('socket hang up')
+  );
+}
+
+function mapGeminiApiError(error) {
+  if (error?.statusCode) {
+    return error;
+  }
+
+  if (isNetworkError(error)) {
+    return createServiceError('Unable to reach Gemini API due to a network error.', 503);
+  }
+
+  if (error instanceof ApiError || typeof error?.status === 'number') {
+    const status = error.status;
+    const rawMessage = (error.message || '').toLowerCase();
+
+    if (
+      status === 401 ||
+      status === 403 ||
+      rawMessage.includes('api_key_invalid') ||
+      rawMessage.includes('api key not valid') ||
+      rawMessage.includes('invalid api key')
+    ) {
+      return createServiceError(
+        'Gemini API authentication failed. Please check server configuration.',
+        502
+      );
+    }
+
+    if (
+      status === 429 ||
+      rawMessage.includes('resource_exhausted') ||
+      rawMessage.includes('quota') ||
+      rawMessage.includes('rate limit')
+    ) {
+      return createServiceError(
+        'Gemini API rate limit or quota exceeded. Please try again later.',
+        429
+      );
+    }
+
+    if (
+      status === 404 ||
+      rawMessage.includes('not found') ||
+      rawMessage.includes('not supported') ||
+      rawMessage.includes('unsupported model')
+    ) {
+      return createServiceError(
+        'Configured Gemini model is unavailable or unsupported.',
+        502
+      );
+    }
+
+    if (status === 400 && (rawMessage.includes('schema') || rawMessage.includes('model'))) {
+      return createServiceError(
+        'Gemini rejected the structured intent request configuration.',
+        502
+      );
+    }
+
+    return createServiceError('Gemini API failed to process the request.', 502);
+  }
+
+  return createServiceError('Unexpected error while communicating with Gemini API.', 502);
+}
+
+function validateAndParseResponse(response) {
+  if (!response) {
+    throw createServiceError('Gemini returned an empty response.', 502);
+  }
+
+  if (response.promptFeedback?.blockReason) {
+    throw createServiceError(
+      'Request could not be processed due to Gemini safety policies.',
+      422
+    );
+  }
+
+  const candidate = response.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+
+  if (finishReason && BLOCKED_FINISH_REASONS.has(finishReason)) {
+    throw createServiceError(
+      'Response was blocked by Gemini safety policies.',
+      422
+    );
+  }
+
+  if (finishReason === FinishReason.MAX_TOKENS) {
+    throw createServiceError(
+      'Gemini response was incomplete because the output token limit was reached.',
+      502
+    );
+  }
+
+  const rawText = response.text?.trim();
+  if (!rawText) {
+    throw createServiceError('Gemini returned an empty structured response.', 502);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw createServiceError('Gemini returned unparseable JSON output.', 502);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw createServiceError('Gemini returned an invalid structured intent format.', 502);
+  }
+
+  const hasAllRequiredKeys = REQUIRED_ROOT_KEYS.every((key) => Object.hasOwn(parsed, key));
+  if (!hasAllRequiredKeys) {
+    throw createServiceError('Gemini returned an incomplete structured intent response.', 502);
+  }
+
+  return parsed;
+}
+
+/**
+ * Extract a structured intent object from a natural-language command using Gemini.
+ */
+export async function extractIntent(command) {
+  const ai = getGeminiClient();
+  const model = getGeminiModel();
+
+  let response;
+  try {
+    response = await ai.models.generateContent({
+      model,
+      contents: command,
+      config: {
+        systemInstruction: INTENT_SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        responseJsonSchema: intentSchema,
+        temperature: 0.1,
+      },
+    });
+  } catch (error) {
+    console.error('Gemini API request failed:', error?.status || error?.code || 'UNKNOWN');
+    throw mapGeminiApiError(error);
+  }
+
+  return validateAndParseResponse(response);
+}
