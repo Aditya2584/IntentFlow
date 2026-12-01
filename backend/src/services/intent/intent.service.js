@@ -5,6 +5,7 @@ import { INTENT_SYSTEM_INSTRUCTION } from './intent.prompt.js';
 import { validateIntentStructure } from './intent.validator.js';
 import { validateSemantics } from './semantic.validator.js';
 import { analyzeAmbiguity } from './ambiguity.service.js';
+import { planActions } from '../planner/action-planner.service.js';
 
 const BLOCKED_FINISH_REASONS = new Set([
   FinishReason.SAFETY,
@@ -169,8 +170,8 @@ export async function extractIntent(command) {
 }
 
 /**
- * Full intent understanding pipeline:
- * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection.
+ * Full intent understanding & planning pipeline:
+ * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection -> Action planning.
  */
 export async function processIntentCommand(command) {
   const rawIntent = await extractIntent(command);
@@ -195,9 +196,20 @@ export async function processIntentCommand(command) {
     );
   }
 
-  return analyzeAmbiguity({
+  const analysis = analyzeAmbiguity({
     command,
     intent: zodResult.data,
     semanticResult,
   });
+
+  if (analysis.outcome !== 'valid') {
+    return analysis;
+  }
+
+  const actionPlan = planActions(analysis.resolvedIntent);
+
+  return {
+    ...analysis,
+    actionPlan,
+  };
 }
