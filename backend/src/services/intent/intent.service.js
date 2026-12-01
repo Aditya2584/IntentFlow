@@ -6,6 +6,7 @@ import { validateIntentStructure } from './intent.validator.js';
 import { validateSemantics } from './semantic.validator.js';
 import { analyzeAmbiguity } from './ambiguity.service.js';
 import { planActions } from '../planner/action-planner.service.js';
+import { assessWorkflowRisk } from '../risk/risk-assessment.service.js';
 
 const BLOCKED_FINISH_REASONS = new Set([
   FinishReason.SAFETY,
@@ -170,8 +171,8 @@ export async function extractIntent(command) {
 }
 
 /**
- * Full intent understanding & planning pipeline:
- * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection -> Action planning.
+ * Full intent understanding, planning & risk assessment pipeline:
+ * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection -> Action planning -> Risk assessment.
  */
 export async function processIntentCommand(command) {
   const rawIntent = await extractIntent(command);
@@ -207,9 +208,11 @@ export async function processIntentCommand(command) {
   }
 
   const actionPlan = planActions(analysis.resolvedIntent);
+  const riskAssessment = assessWorkflowRisk(actionPlan);
 
   return {
     ...analysis,
     actionPlan,
+    riskAssessment,
   };
 }

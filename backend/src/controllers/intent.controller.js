@@ -73,7 +73,7 @@ export async function receiveIntent(req, res, next) {
 
     return res.status(200).json({
       status: 'success',
-      message: 'Intent extracted, validated, and planned successfully',
+      message: 'Intent extracted, validated, planned, and risk-assessed successfully',
       data: {
         command: trimmedCommand,
         extractedIntent: analysis.resolvedIntent,
@@ -82,6 +82,7 @@ export async function receiveIntent(req, res, next) {
           semanticValid: true,
         },
         actionPlan: analysis.actionPlan,
+        riskAssessment: analysis.riskAssessment,
         receivedAt,
       },
     });
