@@ -13,7 +13,13 @@ export function notFoundHandler(req, res, next) {
  * Central Express error-handling middleware.
  */
 export function errorHandler(err, req, res, _next) {
-  const statusCode = err.statusCode || err.status || 500;
+  const isMalformedJson =
+    err instanceof SyntaxError && (err.status === 400 || err.statusCode === 400) && 'body' in err;
+
+  const statusCode = isMalformedJson ? 400 : err.statusCode || err.status || 500;
+  const message = isMalformedJson
+    ? 'Malformed JSON in request body.'
+    : err.message || 'Internal Server Error';
 
   if (statusCode >= 500) {
     console.error(err);
@@ -21,7 +27,7 @@ export function errorHandler(err, req, res, _next) {
 
   res.status(statusCode).json({
     status: 'error',
-    message: err.message || 'Internal Server Error',
+    message,
     ...(env.nodeEnv === 'development' && statusCode >= 500 && { stack: err.stack }),
   });
 }
