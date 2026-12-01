@@ -1,8 +1,13 @@
+import { z } from 'zod';
+
 /**
- * JSON Schema for Gemini Structured Outputs (responseJsonSchema).
- * Designed to represent a complete user objective across filters,
- * operations, delivery preferences, ambiguity detection, and unsupported requirements.
+ * Shared constants and schemas for structured intent extraction (Gemini JSON Schema)
+ * and runtime validation (Zod).
  */
+export const INTENT_TYPES = ['query_data', 'generate_report', 'unsupported'];
+
+export const ENTITY_NAMES = ['payments', 'orders', 'customers', 'unknown'];
+
 export const FILTER_OPERATORS = [
   'equals',
   'not_equals',
@@ -22,6 +27,12 @@ export const OPERATION_TYPES = [
   'format_report',
 ];
 
+export const SORT_DIRECTIONS = ['asc', 'desc'];
+
+export const AGGREGATION_TYPES = ['sum', 'count', 'avg', 'min', 'max'];
+
+export const REPORT_FORMATS = ['csv', 'pdf', 'json', 'xlsx', 'html'];
+
 export const DELIVERY_DESTINATIONS = [
   'download',
   'email',
@@ -30,18 +41,22 @@ export const DELIVERY_DESTINATIONS = [
   'other',
 ];
 
+/* -------------------------------------------------------------------------- */
+/* Gemini Structured Outputs JSON Schema                                      */
+/* -------------------------------------------------------------------------- */
+
 export const intentSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
     intent: {
       type: 'string',
-      enum: ['query_data', 'generate_report', 'unsupported'],
+      enum: INTENT_TYPES,
       description: 'Primary high-level objective category.',
     },
     entity: {
       type: 'string',
-      enum: ['payments', 'orders', 'customers', 'unknown'],
+      enum: ENTITY_NAMES,
       description: 'Target business entity for the request.',
     },
     filters: {
@@ -102,14 +117,14 @@ export const intentSchema = {
           },
           direction: {
             anyOf: [
-              { type: 'string', enum: ['asc', 'desc'] },
+              { type: 'string', enum: SORT_DIRECTIONS },
               { type: 'null' },
             ],
             description: 'Sort direction when type is sort.',
           },
           aggregation: {
             anyOf: [
-              { type: 'string', enum: ['sum', 'count', 'avg', 'min', 'max'] },
+              { type: 'string', enum: AGGREGATION_TYPES },
               { type: 'null' },
             ],
             description: 'Aggregation function when type is aggregate.',
@@ -120,7 +135,7 @@ export const intentSchema = {
           },
           format: {
             anyOf: [
-              { type: 'string', enum: ['csv', 'pdf', 'json', 'xlsx', 'html'] },
+              { type: 'string', enum: REPORT_FORMATS },
               { type: 'null' },
             ],
             description: 'Output file format when type is generate_report or format_report.',
@@ -137,7 +152,7 @@ export const intentSchema = {
                   text_color: { type: ['string', 'null'] },
                   output_format: {
                     anyOf: [
-                      { type: 'string', enum: ['csv', 'pdf', 'json', 'xlsx', 'html'] },
+                      { type: 'string', enum: REPORT_FORMATS },
                       { type: 'null' },
                     ],
                   },
@@ -212,3 +227,124 @@ export const intentSchema = {
     'interpretation_summary',
   ],
 };
+
+/* -------------------------------------------------------------------------- */
+/* Zod Runtime Validation Schemas                                             */
+/* -------------------------------------------------------------------------- */
+
+const filterValuePrimitiveSchema = z.union([z.string(), z.number().finite()]);
+
+export const filterZodSchema = z
+  .object({
+    field: z.string().trim().min(1),
+    operator: z.enum(FILTER_OPERATORS),
+    value: z.union([
+      z.string(),
+      z.number().finite(),
+      z.boolean(),
+      z.tuple([filterValuePrimitiveSchema, filterValuePrimitiveSchema]),
+    ]),
+    raw_expression: z.string().nullable(),
+  })
+  .strict();
+
+export const reportFormattingZodSchema = z
+  .object({
+    title_text: z.string().nullable(),
+    title_color: z.string().nullable(),
+    text_color: z.string().nullable(),
+    output_format: z.enum(REPORT_FORMATS).nullable(),
+  })
+  .strict();
+
+const sortOperationSchema = z
+  .object({
+    type: z.literal('sort'),
+    field: z.string().trim().min(1).nullable(),
+    direction: z.enum(SORT_DIRECTIONS).nullable(),
+    aggregation: z.null().optional(),
+    alias: z.string().nullable().optional(),
+    format: z.null().optional(),
+    formatting: z.null().optional(),
+  })
+  .strict();
+
+const groupOperationSchema = z
+  .object({
+    type: z.literal('group'),
+    field: z.string().trim().min(1).nullable(),
+    direction: z.null().optional(),
+    aggregation: z.null().optional(),
+    alias: z.string().nullable().optional(),
+    format: z.null().optional(),
+    formatting: z.null().optional(),
+  })
+  .strict();
+
+const aggregateOperationSchema = z
+  .object({
+    type: z.literal('aggregate'),
+    field: z.string().trim().min(1).nullable(),
+    direction: z.null().optional(),
+    aggregation: z.enum(AGGREGATION_TYPES),
+    alias: z.string().nullable().optional(),
+    format: z.null().optional(),
+    formatting: z.null().optional(),
+  })
+  .strict();
+
+const generateReportOperationSchema = z
+  .object({
+    type: z.literal('generate_report'),
+    field: z.null().optional(),
+    direction: z.null().optional(),
+    aggregation: z.null().optional(),
+    alias: z.string().nullable().optional(),
+    format: z.enum(REPORT_FORMATS).nullable(),
+    formatting: reportFormattingZodSchema.nullable(),
+  })
+  .strict();
+
+const formatReportOperationSchema = z
+  .object({
+    type: z.literal('format_report'),
+    field: z.null().optional(),
+    direction: z.null().optional(),
+    aggregation: z.null().optional(),
+    alias: z.string().nullable().optional(),
+    format: z.enum(REPORT_FORMATS).nullable(),
+    formatting: reportFormattingZodSchema.nullable(),
+  })
+  .strict();
+
+export const operationZodSchema = z.discriminatedUnion('type', [
+  sortOperationSchema,
+  groupOperationSchema,
+  aggregateOperationSchema,
+  generateReportOperationSchema,
+  formatReportOperationSchema,
+]);
+
+export const deliveryZodSchema = z
+  .object({
+    requested: z.boolean(),
+    destination: z.enum(DELIVERY_DESTINATIONS).nullable(),
+    recipient: z.string().nullable(),
+    destination_label: z.string().nullable(),
+    destination_configured: z.boolean(),
+  })
+  .strict();
+
+export const intentZodSchema = z
+  .object({
+    intent: z.enum(INTENT_TYPES),
+    entity: z.enum(ENTITY_NAMES),
+    filters: z.array(filterZodSchema),
+    operations: z.array(operationZodSchema),
+    delivery: deliveryZodSchema,
+    clarification_needed: z.boolean(),
+    clarification_question: z.string().nullable(),
+    unsupported_requirements: z.array(z.string()),
+    interpretation_summary: z.string().trim().min(1),
+  })
+  .strict();

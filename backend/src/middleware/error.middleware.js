@@ -27,7 +27,9 @@ export function errorHandler(err, req, res, _next) {
 
   res.status(statusCode).json({
     status: 'error',
+    ...(err.code && { code: err.code }),
     message,
+    ...(err.details && { details: err.details }),
     ...(env.nodeEnv === 'development' && statusCode >= 500 && { stack: err.stack }),
   });
 }

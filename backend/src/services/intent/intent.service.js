@@ -2,6 +2,9 @@ import { ApiError, FinishReason } from '@google/genai';
 import { getGeminiClient, getGeminiModel } from '../../config/gemini.js';
 import { intentSchema } from './intent.schema.js';
 import { INTENT_SYSTEM_INSTRUCTION } from './intent.prompt.js';
+import { validateIntentStructure } from './intent.validator.js';
+import { validateSemantics } from './semantic.validator.js';
+import { analyzeAmbiguity } from './ambiguity.service.js';
 
 const BLOCKED_FINISH_REASONS = new Set([
   FinishReason.SAFETY,
@@ -13,21 +16,11 @@ const BLOCKED_FINISH_REASONS = new Set([
   FinishReason.IMAGE_SAFETY,
 ]);
 
-const REQUIRED_ROOT_KEYS = [
-  'intent',
-  'entity',
-  'filters',
-  'operations',
-  'delivery',
-  'clarification_needed',
-  'clarification_question',
-  'unsupported_requirements',
-  'interpretation_summary',
-];
-
-function createServiceError(message, statusCode) {
+function createServiceError(message, statusCode, code = null, details = null) {
   const error = new Error(message);
   error.statusCode = statusCode;
+  if (code) error.code = code;
+  if (details) error.details = details;
   return error;
 }
 
@@ -106,9 +99,9 @@ function mapGeminiApiError(error) {
   return createServiceError('Unexpected error while communicating with Gemini API.', 502);
 }
 
-function validateAndParseResponse(response) {
+function parseGeminiResponseJson(response) {
   if (!response) {
-    throw createServiceError('Gemini returned an empty response.', 502);
+    throw createServiceError('Gemini returned an empty response.', 502, 'INVALID_MODEL_OUTPUT');
   }
 
   if (response.promptFeedback?.blockReason) {
@@ -131,36 +124,25 @@ function validateAndParseResponse(response) {
   if (finishReason === FinishReason.MAX_TOKENS) {
     throw createServiceError(
       'Gemini response was incomplete because the output token limit was reached.',
-      502
+      502,
+      'INVALID_MODEL_OUTPUT'
     );
   }
 
   const rawText = response.text?.trim();
   if (!rawText) {
-    throw createServiceError('Gemini returned an empty structured response.', 502);
+    throw createServiceError('Gemini returned an empty structured response.', 502, 'INVALID_MODEL_OUTPUT');
   }
 
-  let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    return JSON.parse(rawText);
   } catch {
-    throw createServiceError('Gemini returned unparseable JSON output.', 502);
+    throw createServiceError('Gemini returned unparseable JSON output.', 502, 'INVALID_MODEL_OUTPUT');
   }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw createServiceError('Gemini returned an invalid structured intent format.', 502);
-  }
-
-  const hasAllRequiredKeys = REQUIRED_ROOT_KEYS.every((key) => Object.hasOwn(parsed, key));
-  if (!hasAllRequiredKeys) {
-    throw createServiceError('Gemini returned an incomplete structured intent response.', 502);
-  }
-
-  return parsed;
 }
 
 /**
- * Extract a structured intent object from a natural-language command using Gemini.
+ * Call Gemini to obtain raw structured intent JSON for a command.
  */
 export async function extractIntent(command) {
   const ai = getGeminiClient();
@@ -183,5 +165,39 @@ export async function extractIntent(command) {
     throw mapGeminiApiError(error);
   }
 
-  return validateAndParseResponse(response);
+  return parseGeminiResponseJson(response);
+}
+
+/**
+ * Full intent understanding pipeline:
+ * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection.
+ */
+export async function processIntentCommand(command) {
+  const rawIntent = await extractIntent(command);
+
+  const zodResult = validateIntentStructure(rawIntent);
+  if (!zodResult.valid) {
+    throw createServiceError(
+      'Model output failed structured schema validation.',
+      502,
+      'INVALID_MODEL_OUTPUT',
+      zodResult.errors
+    );
+  }
+
+  const semanticResult = validateSemantics(zodResult.data);
+  if (!semanticResult.valid) {
+    throw createServiceError(
+      'Extracted intent failed semantic validation against application domain rules.',
+      422,
+      'SEMANTIC_VALIDATION_ERROR',
+      semanticResult.errors
+    );
+  }
+
+  return analyzeAmbiguity({
+    command,
+    intent: zodResult.data,
+    semanticResult,
+  });
 }

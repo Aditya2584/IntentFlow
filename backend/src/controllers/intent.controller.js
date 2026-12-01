@@ -1,4 +1,4 @@
-import { extractIntent } from '../services/intent/intent.service.js';
+import { processIntentCommand } from '../services/intent/intent.service.js';
 
 const MAX_COMMAND_LENGTH = 2000;
 
@@ -10,7 +10,8 @@ function createValidationError(message) {
 
 /**
  * POST /api/intent
- * Validate a natural-language command and extract its structured intent via Gemini.
+ * Validate a natural-language command, extract structured intent via Gemini,
+ * validate with Zod and semantic rules, and detect ambiguities or unsupported requirements.
  */
 export async function receiveIntent(req, res, next) {
   try {
@@ -38,18 +39,52 @@ export async function receiveIntent(req, res, next) {
       throw createValidationError(`Field "command" must not exceed ${MAX_COMMAND_LENGTH} characters.`);
     }
 
-    const extractedIntent = await extractIntent(trimmedCommand);
+    const analysis = await processIntentCommand(trimmedCommand);
+    const receivedAt = new Date().toISOString();
 
-    res.status(200).json({
+    if (analysis.outcome === 'clarification_required') {
+      return res.status(200).json({
+        status: 'clarification_required',
+        message: 'Clarification is required before proceeding',
+        data: {
+          command: trimmedCommand,
+          clarificationNeeded: true,
+          clarificationQuestion: analysis.clarificationQuestion,
+          reasons: analysis.reasons,
+          unsupportedRequirements: analysis.unsupportedRequirements,
+          extractedIntent: analysis.resolvedIntent,
+          receivedAt,
+        },
+      });
+    }
+
+    if (analysis.outcome === 'unsupported') {
+      return res.status(200).json({
+        status: 'unsupported',
+        message: 'The request includes requirements that are not currently supported.',
+        data: {
+          command: trimmedCommand,
+          unsupportedRequirements: analysis.unsupportedRequirements,
+          extractedIntent: analysis.resolvedIntent,
+          receivedAt,
+        },
+      });
+    }
+
+    return res.status(200).json({
       status: 'success',
-      message: 'Intent extracted successfully',
+      message: 'Intent extracted and validated successfully',
       data: {
         command: trimmedCommand,
-        extractedIntent,
-        receivedAt: new Date().toISOString(),
+        extractedIntent: analysis.resolvedIntent,
+        validation: {
+          schemaValid: true,
+          semanticValid: true,
+        },
+        receivedAt,
       },
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
