@@ -257,9 +257,13 @@ const compareSourcesInputSchema = z
     criteria: z.array(z.string().trim().min(1)).max(20).default([]),
     objective: z.string().trim().min(1),
     recommend: z.boolean().default(false),
-    inputRef: dataRefZodSchema,
+    inputRef: dataRefZodSchema.optional(),
+    inputRefs: z.array(dataRefZodSchema).min(1).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => Boolean(v.inputRef || (Array.isArray(v.inputRefs) && v.inputRefs.length > 0)), {
+    message: 'compare_sources requires inputRef or inputRefs.',
+  });
 
 const clickInputSchema = z
   .object({

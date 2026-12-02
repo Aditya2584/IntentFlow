@@ -29,8 +29,11 @@ export const NODE_EXECUTION_STATUSES = [
 const nodeExecutionResultSchema = new mongoose.Schema(
   {
     nodeId: { type: String, required: true, trim: true },
+    actionType: { type: String, default: null, trim: true },
     toolId: { type: String, required: true, trim: true },
     toolName: { type: String, required: true, trim: true },
+    dependencyIds: { type: [String], default: [] },
+    upstreamOutputRefs: { type: [String], default: [] },
     status: {
       type: String,
       required: true,

@@ -61,6 +61,19 @@ function getVerifiedActiveTab(browserContext) {
 
 function validateUpstreamRefOutput(node, resolvedInputs) {
   const ref = node?.inputs?.inputRef;
+  const refs = node?.inputs?.inputRefs;
+
+  if (Array.isArray(refs) && refs.length > 0) {
+    const upstreamList = resolvedInputs?.inputRefs;
+    if (!Array.isArray(upstreamList) || upstreamList.length !== refs.length) {
+      throw createToolExecutionError(
+        `Missing one or more upstream outputs for multi-input node "${node.nodeId}".`,
+        'MISSING_UPSTREAM_OUTPUT'
+      );
+    }
+    return upstreamList;
+  }
+
   if (!ref) {
     return null;
   }
@@ -74,6 +87,24 @@ function validateUpstreamRefOutput(node, resolvedInputs) {
   }
 
   return upstream;
+}
+
+function flattenUpstreamList(upstream, nestedKey) {
+  if (!upstream) return [];
+  if (!Array.isArray(upstream)) {
+    return Array.isArray(upstream?.[nestedKey]) ? upstream[nestedKey] : [];
+  }
+  const items = [];
+  for (const entry of upstream) {
+    if (Array.isArray(entry)) {
+      items.push(...entry);
+    } else if (entry && typeof entry === 'object' && Array.isArray(entry[nestedKey])) {
+      items.push(...entry[nestedKey]);
+    } else if (entry !== null && entry !== undefined) {
+      items.push(entry);
+    }
+  }
+  return items;
 }
 
 function executeGetActiveTab({ browserContext }) {
@@ -217,10 +248,10 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
   'browser.get_multiple_sources': ({ node, browserContext, command }) =>
     collectMultipleSources({ node, browserContext, command }),
   'browser.read_multiple_pages': async ({ node, resolvedInputs, options }) => {
-    const sources = validateUpstreamRefOutput(node, resolvedInputs);
+    const upstream = validateUpstreamRefOutput(node, resolvedInputs);
     return readMultiplePages(
       {
-        sources: Array.isArray(sources) ? sources : sources?.sources || [],
+        sources: flattenUpstreamList(upstream, 'sources'),
         maxCharsPerSource: node.inputs?.maxCharsPerSource || 10000,
         concurrency: node.inputs?.concurrency || 3,
         timeoutMs: node.inputs?.timeoutMs || 10000,
@@ -229,10 +260,10 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
     );
   },
   'browser.extract_structured_information': async ({ node, resolvedInputs, command, options }) => {
-    const pages = validateUpstreamRefOutput(node, resolvedInputs);
+    const upstream = validateUpstreamRefOutput(node, resolvedInputs);
     return extractStructuredForSources(
       {
-        pages: Array.isArray(pages) ? pages : pages?.pages || [],
+        pages: flattenUpstreamList(upstream, 'pages'),
         criteria: node.inputs?.criteria || [],
         objective: node.inputs?.objective || 'Extract structured attributes',
         command,
@@ -243,9 +274,13 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
   },
   'browser.compare_sources': async ({ node, resolvedInputs, options }) => {
     const upstream = validateUpstreamRefOutput(node, resolvedInputs);
-    const structuredSources = Array.isArray(upstream) ? upstream : upstream?.structuredSources || [];
-    const failedSources = upstream?.failedSources || [];
-    const rejectedSources = upstream?.rejectedSources || [];
+    const structuredSources = flattenUpstreamList(upstream, 'structuredSources');
+    const failedSources = Array.isArray(upstream)
+      ? upstream.flatMap((u) => (Array.isArray(u?.failedSources) ? u.failedSources : []))
+      : upstream?.failedSources || [];
+    const rejectedSources = Array.isArray(upstream)
+      ? upstream.flatMap((u) => (Array.isArray(u?.rejectedSources) ? u.rejectedSources : []))
+      : upstream?.rejectedSources || [];
     return compareExtractedSources(
       {
         structuredSources,

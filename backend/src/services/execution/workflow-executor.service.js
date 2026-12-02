@@ -135,13 +135,53 @@ function isTransientNodeError(error) {
   return msg.includes('timed out') || msg.includes('timeout') || msg.includes('503') || msg.includes('429');
 }
 
+function isNodeRefObject(val) {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      typeof val.sourceNodeId === 'string' &&
+      typeof val.outputField === 'string'
+  );
+}
+
+function collectInputRefEntries(node) {
+  const entries = [];
+  if (!node?.inputs || typeof node.inputs !== 'object') return entries;
+  for (const [key, val] of Object.entries(node.inputs)) {
+    if (isNodeRefObject(val)) {
+      entries.push({ key, ref: val, isArray: false });
+    } else if (Array.isArray(val) && val.length > 0 && val.every(isNodeRefObject)) {
+      entries.push({ key, refs: val, isArray: true });
+    }
+  }
+  return entries;
+}
+
 function getMergedNodeDependencies(node, edges = []) {
   const edgeDeps = Array.isArray(edges)
-    ? edges.filter((e) => e.toNodeId === node.nodeId).map((e) => e.fromNodeId)
+    ? edges
+        .filter((e) => e.targetNodeId === node.nodeId || e.toNodeId === node.nodeId)
+        .map((e) => e.sourceNodeId || e.fromNodeId)
+        .filter(Boolean)
     : [];
-  const refDep = node?.inputs?.inputRef?.sourceNodeId ? [node.inputs.inputRef.sourceNodeId] : [];
+
+  const inputRefDeps = [];
+  for (const entry of collectInputRefEntries(node)) {
+    if (entry.isArray) {
+      for (const r of entry.refs) inputRefDeps.push(r.sourceNodeId);
+    } else {
+      inputRefDeps.push(entry.ref.sourceNodeId);
+    }
+  }
+
   return Array.from(
-    new Set([...(Array.isArray(node.dependsOn) ? node.dependsOn : []), ...edgeDeps, ...refDep])
+    new Set([
+      ...(Array.isArray(node.dependencyRefs) ? node.dependencyRefs : []),
+      ...(Array.isArray(node.dependsOn) ? node.dependsOn : []),
+      ...edgeDeps,
+      ...inputRefDeps,
+    ])
   );
 }
 
@@ -265,34 +305,77 @@ function summarizeNodeOutput(toolId, output) {
   return { keys: Object.keys(output).slice(0, 6) };
 }
 
+function resolveNestedField(sourceOutput, outputField) {
+  if (!sourceOutput || typeof sourceOutput !== 'object') {
+    return { found: false, value: undefined };
+  }
+  if (Object.prototype.hasOwnProperty.call(sourceOutput, outputField)) {
+    return { found: true, value: sourceOutput[outputField] };
+  }
+  if (outputField.includes('.')) {
+    const parts = outputField.split('.');
+    let cursor = sourceOutput;
+    for (const part of parts) {
+      if (cursor === null || cursor === undefined || typeof cursor !== 'object' || !Object.prototype.hasOwnProperty.call(cursor, part)) {
+        return { found: false, value: undefined };
+      }
+      cursor = cursor[part];
+    }
+    return { found: true, value: cursor };
+  }
+  return { found: false, value: undefined };
+}
+
+function resolveSingleRef(ref, node, nodeOutputs) {
+  if (!nodeOutputs.has(ref.sourceNodeId)) {
+    const err = new Error(`Missing upstream node "${ref.sourceNodeId}" output for "${node.nodeId}".`);
+    err.code = 'MISSING_UPSTREAM_OUTPUT';
+    throw err;
+  }
+  const sourceOutput = nodeOutputs.get(ref.sourceNodeId);
+  const resolvedField = resolveNestedField(sourceOutput, ref.outputField);
+  if (!resolvedField.found || resolvedField.value === undefined) {
+    const err = new Error(
+      `Upstream node "${ref.sourceNodeId}" output does not contain required field "${ref.outputField}".`
+    );
+    err.code = 'INVALID_UPSTREAM_OUTPUT_REFERENCE';
+    throw err;
+  }
+  return resolvedField.value;
+}
+
 function resolveNodeInputs(node, nodeOutputs) {
   const resolved = {};
-  const ref = node?.inputs?.inputRef;
-  if (ref && ref.sourceNodeId && ref.outputField) {
-    if (!nodeOutputs.has(ref.sourceNodeId)) {
-      const err = new Error(`Missing upstream node "${ref.sourceNodeId}" output for "${node.nodeId}".`);
-      err.code = 'MISSING_UPSTREAM_OUTPUT';
-      throw err;
+  for (const entry of collectInputRefEntries(node)) {
+    if (entry.isArray) {
+      resolved[entry.key] = entry.refs.map((r) => resolveSingleRef(r, node, nodeOutputs));
+    } else {
+      resolved[entry.key] = resolveSingleRef(entry.ref, node, nodeOutputs);
     }
-    const sourceOutput = nodeOutputs.get(ref.sourceNodeId);
-    if (!sourceOutput || !Object.prototype.hasOwnProperty.call(sourceOutput, ref.outputField)) {
-      const err = new Error(
-        `Upstream node "${ref.sourceNodeId}" output does not contain required field "${ref.outputField}".`
-      );
-      err.code = 'INVALID_UPSTREAM_OUTPUT_REFERENCE';
-      throw err;
-    }
-    resolved.inputRef = sourceOutput[ref.outputField];
   }
   return resolved;
+}
+
+function extractUpstreamRefSummary(node) {
+  const refs = [];
+  for (const entry of collectInputRefEntries(node)) {
+    if (entry.isArray) {
+      for (const r of entry.refs) refs.push(`${r.sourceNodeId}.${r.outputField}`);
+    } else {
+      refs.push(`${entry.ref.sourceNodeId}.${entry.ref.outputField}`);
+    }
+  }
+  return refs;
 }
 
 function summarizeNodeInput(node) {
   const summary = {};
   if (node?.inputs && typeof node.inputs === 'object') {
     for (const [k, v] of Object.entries(node.inputs)) {
-      if (k === 'inputRef' && v && typeof v === 'object') {
-        summary.inputRef = `${v.sourceNodeId}.${v.outputField}`;
+      if (isNodeRefObject(v)) {
+        summary[k] = `${v.sourceNodeId}.${v.outputField}`;
+      } else if (Array.isArray(v) && v.length > 0 && v.every(isNodeRefObject)) {
+        summary[k] = v.map((r) => `${r.sourceNodeId}.${r.outputField}`);
       } else {
         summary[k] = v;
       }
@@ -574,14 +657,18 @@ export async function executeReadOnlyBrowserWorkflow(
 
     const executeSingleNode = async (node) => {
       const deps = depsByNode.get(node.nodeId) || [];
+      const upstreamOutputRefs = extractUpstreamRefSummary(node);
       const blockedBy = deps.find((d) => failedNodeIds.has(d));
 
       if (blockedBy) {
         failedNodeIds.add(node.nodeId);
         nodeResultsById.set(node.nodeId, {
           nodeId: node.nodeId,
+          actionType: node.actionType || null,
           toolId: node.toolId,
           toolName: node.toolName,
+          dependencyIds: deps,
+          upstreamOutputRefs,
           status: 'SKIPPED',
           nodeStatus: 'SKIPPED',
           validationStatus: 'SKIPPED',
@@ -656,8 +743,11 @@ export async function executeReadOnlyBrowserWorkflow(
         nodeOutputs.set(node.nodeId, output);
         nodeResultsById.set(node.nodeId, {
           nodeId: node.nodeId,
+          actionType: node.actionType || null,
           toolId: node.toolId,
           toolName: node.toolName,
+          dependencyIds: deps,
+          upstreamOutputRefs,
           status: 'COMPLETED',
           nodeStatus: 'NODE_COMPLETED',
           validationStatus: 'VALIDATED',
@@ -685,8 +775,11 @@ export async function executeReadOnlyBrowserWorkflow(
         }
         nodeResultsById.set(node.nodeId, {
           nodeId: node.nodeId,
+          actionType: node.actionType || null,
           toolId: node.toolId,
           toolName: node.toolName,
+          dependencyIds: deps,
+          upstreamOutputRefs,
           status: 'FAILED',
           nodeStatus: 'NODE_FAILED',
           validationStatus: 'FAILED',
@@ -877,7 +970,24 @@ export async function executeReadOnlyBrowserWorkflow(
 
     const nodeResults = workflow.nodes.map((n) => nodeResultsById.get(n.nodeId)).filter(Boolean);
 
-    if (workflowFailure) {
+    const RESPONSE_PRODUCING_TOOLS = new Set([
+      'browser.compare_sources',
+      'browser.extract_structured_information',
+      'browser.read_multiple_pages',
+      'browser.read_page',
+      'browser.extract_content',
+    ]);
+    const hasUsableBranchOutput = nodeResults.some(
+      (r) => r.status === 'COMPLETED' && RESPONSE_PRODUCING_TOOLS.has(r.toolId)
+    );
+    const compareNodeFailedOrSkipped = nodeResults.some(
+      (r) => r.toolId === 'browser.compare_sources' && r.status !== 'COMPLETED'
+    );
+    const canContinueWithPartialBranch = Boolean(
+      workflowFailure && hasUsableBranchOutput && !compareNodeFailedOrSkipped
+    );
+
+    if (workflowFailure && !canContinueWithPartialBranch) {
       const completedAt = new Date();
       const durationMs = completedAt.getTime() - startedAt.getTime();
       await persistExecutionUpdate(
@@ -1141,6 +1251,7 @@ export async function executeReadOnlyBrowserWorkflow(
     const missingRequestedInfo = finalResponse?.foundRequestedInfo === false;
 
     const hasPartialEvidence =
+      Boolean(workflowFailure) ||
       countShortfall ||
       missingRequestedInfo ||
       compareNodeRes?.output?.comparisonValidation?.status === 'PARTIAL' ||
