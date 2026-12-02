@@ -32,6 +32,10 @@ STRICT EXTRACTION RULES:
 1. Do not assume every command requires browser access. For pure database queries/reports, set requires_existing_tab, requires_selected_tabs, requires_new_tab, and requires_web_search to false.
 2. For browser or cross-source tasks:
    - Identify whether existing active/selected tabs are needed (requires_existing_tab / requires_selected_tabs).
+   - For commands referencing the current page ("Summarise this page", "Extract the product specifications from this page", "Find the price mentioned on this page", "Explain this documentation", "Identify the main claims in this article", "Extract the contact information from this website"):
+     * Set task_category to "BROWSER_RESEARCH", entity to "browser", intent to "browser_task", and source_requirements.requires_existing_tab to true.
+     * If <UNTRUSTED_BROWSER_CONTEXT> includes activeTab (with url/title/content), do NOT set clarification_needed: true for missing URL; populate browser_plan_hints.target_urls with activeTab.url and plan extraction/summary cleanly.
+     * If <UNTRUSTED_BROWSER_CONTEXT> shows activeTab: null (or availability.status is "restricted" / "unavailable"), set clarification_needed: true and ask for an accessible webpage or URL.
    - Identify whether opening new tabs or searching public websites is needed (requires_new_tab / requires_web_search), e.g. "Compare this Samsung phone with the latest iPhone Pro" when only the Samsung tab is open -> requires_existing_tab: true, requires_new_tab: true, requires_web_search: true, search_queries: ["latest iPhone Pro specs price"].
    - Populate browser_plan_hints.target_urls ONLY with explicit URLs given by the user or present in provided browser context; never invent fake URLs.
 3. For cross-source investigations (e.g., "Find why payment PAY1024 failed"):

@@ -84,12 +84,38 @@ export function analyzeAmbiguity({ command, intent, semanticResult, browserConte
       'Please select the browser tabs you want to include, or provide the webpage URLs.'
     );
   } else if (sourceReqs?.requires_existing_tab && !hasActiveTab && selectedTabCount === 0 && !hasExplicitUrls) {
-    addReasonAndQuestion(
-      reasons,
-      questions,
-      'This command references the current webpage or tab, but no active or selected browser tab context is available.',
-      'Please open or select the webpage tab you are referring to, or paste its URL.'
-    );
+    const availabilityStatus = browserContext?.availability?.status;
+    const availabilityReason = browserContext?.availability?.reason;
+
+    if (availabilityStatus === 'restricted') {
+      addReasonAndQuestion(
+        reasons,
+        questions,
+        availabilityReason || 'The current Chrome page is restricted by browser security policy.',
+        'This active browser page is restricted and cannot be inspected. Please switch to an accessible webpage tab or paste its URL.'
+      );
+    } else if (availabilityStatus === 'permission_required') {
+      addReasonAndQuestion(
+        reasons,
+        questions,
+        availabilityReason || 'Permission is required to read the active browser tab.',
+        'Please grant active-tab access in the IntentFlow side panel or paste the webpage URL.'
+      );
+    } else if (availabilityStatus === 'unavailable') {
+      addReasonAndQuestion(
+        reasons,
+        questions,
+        availabilityReason || 'No active accessible webpage tab was detected.',
+        'No accessible webpage tab is currently active. Please open a webpage or paste its URL.'
+      );
+    } else {
+      addReasonAndQuestion(
+        reasons,
+        questions,
+        'This command references the current webpage or tab, but no active or selected browser tab context is available.',
+        'Please open or select the webpage tab you are referring to, or paste its URL.'
+      );
+    }
   }
 
   // 5. Report delivery destination or recipient checks

@@ -498,6 +498,7 @@ function assessSingleAction(step, context) {
     case 'click_element':
     case 'filter_page':
     case 'get_page_metadata':
+    case 'get_selected_text':
       return assessBrowserOrAnalysisAction(step, context);
     case 'compose_email':
     case 'send_email':

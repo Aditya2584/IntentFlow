@@ -315,6 +315,20 @@ function planBrowserSteps(intent, browserContext, startIndex) {
       );
       steps.push(metaStep);
       producerStepIds.push(metaStep.stepId);
+    } else if (
+      /\b(selected\s+text|highlighted|selection)\b/i.test(extractionGoal || '') &&
+      browserContext?.activeTab?.metadata?.selectedText
+    ) {
+      const selectionStep = buildStep(
+        idx++,
+        'get_selected_text',
+        'Extract user-highlighted text selection from active webpage',
+        { maxChars: 4000 },
+        [lastExistingStepId],
+        'extracted_content'
+      );
+      steps.push(selectionStep);
+      producerStepIds.push(selectionStep.stepId);
     } else if (intent.expected_result_type === 'page_summary' && !sr.requires_multiple_sources) {
       const readStep = buildStep(
         idx++,

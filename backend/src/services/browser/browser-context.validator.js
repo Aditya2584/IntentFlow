@@ -131,6 +131,36 @@ export function validateBrowserContext(rawContext) {
     }
   });
 
+  if (Array.isArray(ctx.sources)) {
+    const seenUrls = new Set();
+    ctx.sources.forEach((srcTab, index) => {
+      if (seenUrls.has(`${srcTab.tabId}:${srcTab.url}`)) {
+        errors.push({
+          path: `sources.${index}`,
+          code: 'duplicate_browser_source',
+          message: `Duplicate source entry for "${srcTab.tabId}" and URL "${srcTab.url}".`,
+        });
+      }
+      seenUrls.add(`${srcTab.tabId}:${srcTab.url}`);
+
+      if (!srcTab.userSelected && !ctx.grantedPermissions.allowActiveTab) {
+        errors.push({
+          path: `sources.${index}.userSelected`,
+          code: 'unselected_source_forbidden',
+          message: `Source "${srcTab.tabId}" is not authorized or userSelected.`,
+        });
+      }
+
+      if (!originMatchesPermissions(srcTab.url, ctx.grantedPermissions.origins)) {
+        errors.push({
+          path: `sources.${index}.url`,
+          code: 'origin_not_permitted',
+          message: `Source "${srcTab.tabId}" origin is not in grantedPermissions.origins.`,
+        });
+      }
+    });
+  }
+
   if (errors.length > 0) {
     return {
       valid: false,
@@ -146,8 +176,18 @@ export function validateBrowserContext(rawContext) {
     url: tab.url,
     title: sanitizeUntrustedText(tab.title, 300),
     domain: new URL(tab.url).hostname,
+    description: sanitizeUntrustedText(tab.metadata?.description, 400),
+    headings: Array.isArray(tab.metadata?.headings)
+      ? tab.metadata.headings.slice(0, 15).map((h) => ({
+          level: h.level,
+          text: sanitizeUntrustedText(h.text, 160),
+        }))
+      : [],
+    hasSelectedText: Boolean(tab.metadata?.selectedText?.trim()),
+    selectedTextPreview: sanitizeUntrustedText(tab.metadata?.selectedText, 600),
     hasExtractedContent: Boolean(tab.extractedContent && tab.extractedContent.trim()),
-    extractedContentPreview: sanitizeUntrustedText(tab.extractedContent, 600),
+    extractedContentPreview: sanitizeUntrustedText(tab.extractedContent, 2400),
+    extractionStatus: tab.metadata?.extractionStatus || null,
     userSelected: tab.userSelected,
     isActive: tab.isActive,
     untrusted: true,
@@ -156,9 +196,12 @@ export function validateBrowserContext(rawContext) {
   const untrustedSummary = {
     sessionId: ctx.sessionId,
     source: ctx.source,
+    availability: ctx.availability || null,
     allowNewTabs: ctx.grantedPermissions.allowNewTabs,
     activeTab: ctx.activeTab ? sanitizeTab(ctx.activeTab) : null,
     selectedTabs: ctx.selectedTabs.map(sanitizeTab),
+    sources: Array.isArray(ctx.sources) ? ctx.sources.map(sanitizeTab) : [],
+    explicitUrls: Array.isArray(ctx.explicitUrls) ? [...ctx.explicitUrls] : [],
   };
 
   return {

@@ -16,6 +16,7 @@ const VIEWER_READ_ONLY_ACTIONS = [
   'extract_content',
   'read_page',
   'get_page_metadata',
+  'get_selected_text',
 ];
 
 const ANALYST_ALLOWED_ACTIONS = [
@@ -38,6 +39,7 @@ const ANALYST_ALLOWED_ACTIONS = [
   'read_page',
   'filter_page',
   'get_page_metadata',
+  'get_selected_text',
   'compose_email',
   'send_email',
 ];

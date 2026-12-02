@@ -32,6 +32,7 @@ export const ACTION_TYPES = [
   'click_element',
   'filter_page',
   'get_page_metadata',
+  'get_selected_text',
   'compose_email',
   'send_email',
   'send_slack_message',
@@ -309,6 +310,18 @@ const readPageStepSchema = z
   })
   .strict();
 
+const getSelectedTextStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('get_selected_text'),
+    inputs: z
+      .object({
+        maxChars: z.number().int().min(50).max(8000).default(4000),
+      })
+      .strict(),
+  })
+  .strict();
+
 const clickElementStepSchema = z
   .object({
     ...baseStepFields,
@@ -438,6 +451,7 @@ export const actionStepZodSchema = z.discriminatedUnion('action', [
   clickElementStepSchema,
   filterPageStepSchema,
   getPageMetadataStepSchema,
+  getSelectedTextStepSchema,
   composeEmailStepSchema,
   sendEmailStepSchema,
   sendSlackStepSchema,

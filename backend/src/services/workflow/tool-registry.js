@@ -194,6 +194,13 @@ const readPageInputSchema = z
   })
   .strict();
 
+const getSelectedTextInputSchema = z
+  .object({
+    maxChars: z.number().int().min(50).max(8000).default(4000),
+    inputRef: dataRefZodSchema,
+  })
+  .strict();
+
 const clickInputSchema = z
   .object({
     targetDescription: z.string().trim().min(1),
@@ -757,6 +764,30 @@ const RAW_TOOL_REGISTRY = {
     inputSchema: getPageMetadataInputSchema,
     outputSchema: buildOutputSchema('page_metadata', ['url', 'title', 'domain', 'description']),
     requiredPermissions: ['browser:read_active_tab'],
+    riskClassification: 'LOW',
+    sideEffectType: 'READ_ONLY',
+    isReadOnly: true,
+    hasExternalSideEffects: false,
+    configured: true,
+    timeoutMs: 5000,
+    retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
+    failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
+  }),
+  get_selected_text: Object.freeze({
+    toolId: 'browser.get_selected_text',
+    category: 'BROWSER',
+    actionType: 'get_selected_text',
+    description: 'Read user-highlighted text selection from a permitted active webpage.',
+    supportedOperations: ['get_selected_text', 'extract_selection'],
+    isEntryPoint: false,
+    acceptedInputTypes: ['browser_tab', 'page_content', 'navigation_result'],
+    requiredRefKey: 'inputRef',
+    defaultSourceField: 'tabId',
+    outputType: 'extracted_content',
+    outputFields: ['content', 'records', 'sourceUrls'],
+    inputSchema: getSelectedTextInputSchema,
+    outputSchema: buildOutputSchema('extracted_content', ['content', 'records', 'sourceUrls']),
+    requiredPermissions: ['browser:read_page'],
     riskClassification: 'LOW',
     sideEffectType: 'READ_ONLY',
     isReadOnly: true,
