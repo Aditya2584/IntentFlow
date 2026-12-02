@@ -4,15 +4,52 @@ export const PERMISSION_POLICY_VERSION = '1.0';
 
 export const ROLES = ['ADMIN', 'MANAGER', 'ANALYST', 'VIEWER'];
 
+const ALL_ENTITIES = ['customers', 'orders', 'payments', 'browser', 'cross_source', 'none'];
+
+const VIEWER_READ_ONLY_ACTIONS = [
+  'fetch_data',
+  'sort_data',
+  'get_active_tab',
+  'list_tabs',
+  'get_selected_tabs',
+  'search_web',
+  'extract_content',
+  'read_page',
+  'get_page_metadata',
+];
+
+const ANALYST_ALLOWED_ACTIONS = [
+  'fetch_data',
+  'sort_data',
+  'group_data',
+  'aggregate_data',
+  'compare_data',
+  'correlate_data',
+  'generate_report',
+  'format_report',
+  'deliver_report',
+  'get_active_tab',
+  'list_tabs',
+  'get_selected_tabs',
+  'open_tab',
+  'search_web',
+  'navigate',
+  'extract_content',
+  'read_page',
+  'filter_page',
+  'get_page_metadata',
+  'compose_email',
+  'send_email',
+];
+
 /**
- * Configurable Role-Based Access Control (RBAC) policy matrix.
- * Evaluates allowed actions, entities, maximum data sensitivity, delivery destinations,
- * field-level restrictions, and approval eligibility.
+ * Configurable Role-Based Access Control (RBAC) policy matrix
+ * spanning backend data, report, browser, and communication tools.
  */
 export const ROLE_PERMISSION_MATRIX = {
   ADMIN: {
     allowedActions: [...ACTION_TYPES],
-    allowedEntities: ['customers', 'orders', 'payments'],
+    allowedEntities: ALL_ENTITIES,
     maxDataSensitivity: 'RESTRICTED',
     allowedDeliveryDestinations: ['download', 'email', 'google_drive', 'slack'],
     restrictedFields: [],
@@ -21,7 +58,7 @@ export const ROLE_PERMISSION_MATRIX = {
   },
   MANAGER: {
     allowedActions: [...ACTION_TYPES],
-    allowedEntities: ['customers', 'orders', 'payments'],
+    allowedEntities: ALL_ENTITIES,
     maxDataSensitivity: 'CONFIDENTIAL',
     allowedDeliveryDestinations: ['download', 'email', 'google_drive', 'slack'],
     restrictedFields: [],
@@ -29,16 +66,8 @@ export const ROLE_PERMISSION_MATRIX = {
     approvableRiskLevels: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'],
   },
   ANALYST: {
-    allowedActions: [
-      'fetch_data',
-      'sort_data',
-      'group_data',
-      'aggregate_data',
-      'generate_report',
-      'format_report',
-      'deliver_report',
-    ],
-    allowedEntities: ['customers', 'orders', 'payments'],
+    allowedActions: ANALYST_ALLOWED_ACTIONS,
+    allowedEntities: ALL_ENTITIES,
     maxDataSensitivity: 'CONFIDENTIAL',
     allowedDeliveryDestinations: ['download', 'email', 'google_drive', 'slack'],
     restrictedFields: [],
@@ -46,8 +75,8 @@ export const ROLE_PERMISSION_MATRIX = {
     approvableRiskLevels: [],
   },
   VIEWER: {
-    allowedActions: ['fetch_data', 'sort_data'],
-    allowedEntities: ['orders', 'payments'],
+    allowedActions: VIEWER_READ_ONLY_ACTIONS,
+    allowedEntities: ['orders', 'payments', 'browser', 'none'],
     maxDataSensitivity: 'CONFIDENTIAL',
     allowedDeliveryDestinations: [],
     restrictedFields: ['email', 'name'],

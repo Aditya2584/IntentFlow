@@ -1,4 +1,5 @@
 import { validateActionPlan } from '../planner/action-plan.validator.js';
+import { resolveToolForAction } from '../workflow/tool-registry.js';
 import {
   ASSESSMENT_POLICY_VERSION,
   DATA_CLASSIFICATION_POLICY,
@@ -33,14 +34,20 @@ function uniqueList(items) {
 function computeWorkflowDataContext(actionPlan) {
   const entity = actionPlan.entity;
   const entityPolicy = DATA_CLASSIFICATION_POLICY[entity];
-  const fetchStep = actionPlan.steps.find((s) => s.action === 'fetch_data');
-  const filters = fetchStep?.inputs?.filters || [];
+  const fetchSteps = actionPlan.steps.filter((s) => s.action === 'fetch_data');
+  const filters = fetchSteps.flatMap((s) => s.inputs?.filters || []);
 
-  let highestSensitivity = entityPolicy?.entityBaselineSensitivity || 'CONFIDENTIAL';
+  let highestSensitivity = entityPolicy?.entityBaselineSensitivity || 'INTERNAL';
 
-  for (const filter of filters) {
-    const fieldClass = getFieldClassification(entity, filter.field);
-    highestSensitivity = maxSensitivity(highestSensitivity, fieldClass.sensitivity);
+  for (const fetchStep of fetchSteps) {
+    const fetchEntityPolicy = DATA_CLASSIFICATION_POLICY[fetchStep.inputs.entity];
+    if (fetchEntityPolicy) {
+      highestSensitivity = maxSensitivity(highestSensitivity, fetchEntityPolicy.entityBaselineSensitivity);
+    }
+    for (const filter of fetchStep.inputs.filters || []) {
+      const fieldClass = getFieldClassification(fetchStep.inputs.entity, filter.field);
+      highestSensitivity = maxSensitivity(highestSensitivity, fieldClass.sensitivity);
+    }
   }
 
   for (const step of actionPlan.steps) {
@@ -53,18 +60,23 @@ function computeWorkflowDataContext(actionPlan) {
   const hasAggregation = actionPlan.steps.some((s) => s.action === 'aggregate_data');
   const hasReportGeneration = actionPlan.steps.some((s) => s.action === 'generate_report');
   const deliverStep = actionPlan.steps.find((s) => s.action === 'deliver_report');
+  const hasConsequentialCommunication = actionPlan.steps.some((s) => {
+    const tool = resolveToolForAction(s.action);
+    return tool?.category === 'COMMUNICATION' && tool?.sideEffectType === 'CONSEQUENTIAL';
+  });
 
   return {
     entity,
     entityPolicy,
     filters,
-    isUnfiltered: filters.length === 0,
+    isUnfiltered: fetchSteps.length > 0 && filters.length === 0,
     highestSensitivity,
     hasAggregation,
     hasReportGeneration,
     hasExternalDelivery: Boolean(
-      deliverStep &&
-      DELIVERY_DESTINATION_POLICY[deliverStep.inputs.destination || 'other']?.boundary !== 'internal_session'
+      (deliverStep &&
+        DELIVERY_DESTINATION_POLICY[deliverStep.inputs.destination || 'other']?.boundary !== 'internal_session') ||
+        hasConsequentialCommunication
     ),
   };
 }
@@ -367,6 +379,97 @@ function assessDeliverReport(step, context) {
   };
 }
 
+function assessBrowserOrAnalysisAction(step, context) {
+  const tool = resolveToolForAction(step.action);
+  const sideEffect = tool?.sideEffectType || 'READ_ONLY';
+
+  if (sideEffect === 'CONSEQUENTIAL') {
+    const score = 68;
+    return {
+      stepId: step.stepId,
+      action: step.action,
+      riskLevel: mapScoreToRiskLevel(score),
+      riskScore: score,
+      dataSensitivity: context.highestSensitivity,
+      riskFactors: ['consequential_browser_interaction', 'external_state_mutation'],
+      reasons: [`Action "${step.action}" performs a consequential webpage interaction that may modify external state.`],
+      recommendedMitigations: [
+        MITIGATION_CATALOGUE.REQUIRE_APPROVAL_EXTERNAL,
+        MITIGATION_CATALOGUE.RESTRICT_ACCESS,
+      ],
+    };
+  }
+
+  if (sideEffect === 'REVERSIBLE') {
+    const score = step.action === 'navigate' ? 26 : 16;
+    return {
+      stepId: step.stepId,
+      action: step.action,
+      riskLevel: mapScoreToRiskLevel(score),
+      riskScore: score,
+      dataSensitivity: 'INTERNAL',
+      riskFactors: ['reversible_browser_operation', `tool:${tool?.toolId || step.action}`],
+      reasons: [`Reversible browser operation "${step.action}" (${tool?.description || ''}).`],
+      recommendedMitigations: [MITIGATION_CATALOGUE.RESTRICT_ACCESS],
+    };
+  }
+
+  const score = step.action === 'correlate_data' ? 28 : 14;
+  return {
+    stepId: step.stepId,
+    action: step.action,
+    riskLevel: mapScoreToRiskLevel(score),
+    riskScore: score,
+    dataSensitivity: step.action === 'correlate_data' ? context.highestSensitivity : 'INTERNAL',
+    riskFactors: ['read_only_operation', `tool:${tool?.toolId || step.action}`],
+    reasons: [`Read-only operation "${step.action}" operates within permitted context without external side effects.`],
+    recommendedMitigations: [MITIGATION_CATALOGUE.RESTRICT_ACCESS],
+  };
+}
+
+function assessCommunicationAction(step, context) {
+  const tool = resolveToolForAction(step.action);
+  const sensitivity = context.highestSensitivity;
+  const externalWeight = { PUBLIC: 0, INTERNAL: 15, CONFIDENTIAL: 30, RESTRICTED: 45 };
+
+  if (step.action === 'compose_email') {
+    const score = clampScore(18 + (sensitivity === 'CONFIDENTIAL' ? 12 : sensitivity === 'RESTRICTED' ? 24 : 5));
+    return {
+      stepId: step.stepId,
+      action: step.action,
+      riskLevel: mapScoreToRiskLevel(score),
+      riskScore: score,
+      dataSensitivity: sensitivity,
+      riskFactors: ['communication_draft_only', 'reversible_operation'],
+      reasons: [`Composing an email draft targeting "${step.inputs.recipient}" without transmitting externally.`],
+      recommendedMitigations: [MITIGATION_CATALOGUE.VERIFY_RECIPIENT, MITIGATION_CATALOGUE.MINIMISE_FIELDS],
+    };
+  }
+
+  const score = clampScore(35 + (externalWeight[sensitivity] ?? 15) + (step.inputs.providerConfigured ? 0 : 10));
+  return {
+    stepId: step.stepId,
+    action: step.action,
+    riskLevel: mapScoreToRiskLevel(score),
+    riskScore: score,
+    dataSensitivity: sensitivity,
+    riskFactors: [
+      `consequential_communication:${tool?.toolId || step.action}`,
+      'boundary:external',
+      ...(step.inputs.providerConfigured ? [] : ['unconfigured_communication_provider']),
+    ],
+    reasons: [
+      `Consequential external communication via "${tool?.toolId || step.action}" leaves the application boundary and requires explicit confirmation.`,
+      ...(!step.inputs.providerConfigured ? ['No authorized communication provider is configured.'] : []),
+    ],
+    recommendedMitigations: [
+      MITIGATION_CATALOGUE.VERIFY_RECIPIENT,
+      MITIGATION_CATALOGUE.REQUIRE_APPROVAL_EXTERNAL,
+      MITIGATION_CATALOGUE.CONFIGURE_DESTINATION,
+    ],
+  };
+}
+
 function assessSingleAction(step, context) {
   switch (step.action) {
     case 'fetch_data':
@@ -382,6 +485,26 @@ function assessSingleAction(step, context) {
       return assessFormatReport(step, context);
     case 'deliver_report':
       return assessDeliverReport(step, context);
+    case 'compare_data':
+    case 'correlate_data':
+    case 'get_active_tab':
+    case 'list_tabs':
+    case 'get_selected_tabs':
+    case 'open_tab':
+    case 'search_web':
+    case 'navigate':
+    case 'extract_content':
+    case 'read_page':
+    case 'click_element':
+    case 'filter_page':
+    case 'get_page_metadata':
+      return assessBrowserOrAnalysisAction(step, context);
+    case 'compose_email':
+    case 'send_email':
+    case 'send_slack_message':
+    case 'upload_drive_file':
+    case 'create_calendar_event':
+      return assessCommunicationAction(step, context);
     default:
       throw createRiskError(`Unsupported action "${step.action}" encountered during risk assessment.`, 422);
   }

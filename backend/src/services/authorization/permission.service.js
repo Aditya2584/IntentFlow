@@ -5,6 +5,7 @@ import { SENSITIVITY_RANK } from '../risk/risk-policy.js';
 import { recordAuditEvent } from '../audit/audit.service.js';
 import { PERMISSION_POLICY_VERSION, getRolePolicy } from './permission-policy.js';
 import { validateAuthorizationResult, validatePrincipal } from './permission.validator.js';
+import { originMatchesPermissions } from '../browser/browser-context.validator.js';
 
 function createAuthzError(message, statusCode = 403, code = 'AUTHORIZATION_FAILED', details = null) {
   const error = new Error(message);
@@ -34,15 +35,16 @@ function collectReferencedFields(step) {
   return [];
 }
 
-function evaluateStepPermission({ step, entity, stepRisk, rolePolicy, role }) {
+function evaluateStepPermission({ step, entity, stepRisk, rolePolicy, role, browserContext }) {
   const denialReasons = [];
 
   if (!rolePolicy.allowedActions.includes(step.action)) {
     denialReasons.push(`Role "${role}" is not permitted to perform action "${step.action}".`);
   }
 
-  if (!rolePolicy.allowedEntities.includes(entity)) {
-    denialReasons.push(`Role "${role}" is not permitted to access entity "${entity}".`);
+  const targetEntity = step.action === 'fetch_data' ? step.inputs.entity : entity;
+  if (!rolePolicy.allowedEntities.includes(targetEntity)) {
+    denialReasons.push(`Role "${role}" is not permitted to access entity "${targetEntity}".`);
   }
 
   if (
@@ -73,13 +75,27 @@ function evaluateStepPermission({ step, entity, stepRisk, rolePolicy, role }) {
     }
   }
 
+  if (browserContext) {
+    if (step.action === 'open_tab' && !browserContext.grantedPermissions?.allowNewTabs) {
+      denialReasons.push('Browser permissions do not permit opening new tabs.');
+    }
+    if ((step.action === 'navigate' || step.action === 'open_tab') && step.inputs.url) {
+      const origins = browserContext.grantedPermissions?.origins || [];
+      if (!originMatchesPermissions(step.inputs.url, origins)) {
+        denialReasons.push(
+          `Browser permissions do not grant access to URL origin "${step.inputs.url}".`
+        );
+      }
+    }
+  }
+
   const allowed = denialReasons.length === 0;
   return {
     stepId: step.stepId,
     action: step.action,
     allowed,
     reasons: allowed
-      ? [`Role "${role}" is authorised to perform "${step.action}" on "${entity}".`]
+      ? [`Role "${role}" is authorised to perform "${step.action}" on "${targetEntity}".`]
       : denialReasons,
   };
 }
@@ -89,7 +105,7 @@ function evaluateStepPermission({ step, entity, stepRisk, rolePolicy, role }) {
  * Fails closed if identity, action plan, or risk assessment cannot be verified.
  */
 export async function authorizeActionPlan(
-  { principal, actionPlan, riskAssessment },
+  { principal, actionPlan, riskAssessment, browserContext = null },
   { auditStore = null } = {}
 ) {
   const principalCheck = validatePrincipal(principal);
@@ -144,6 +160,7 @@ export async function authorizeActionPlan(
       stepRisk: riskByStepId.get(step.stepId),
       rolePolicy,
       role: validPrincipal.role,
+      browserContext,
     })
   );
 

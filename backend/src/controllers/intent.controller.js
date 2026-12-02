@@ -1,10 +1,13 @@
 import { processIntentCommand } from '../services/intent/intent.service.js';
+import { validateBrowserContext } from '../services/browser/browser-context.validator.js';
 
 const MAX_COMMAND_LENGTH = 2000;
 
-function createValidationError(message) {
+function createValidationError(message, code = 'INVALID_REQUEST', details = null) {
   const error = new Error(message);
   error.statusCode = 400;
+  error.code = code;
+  if (details) error.details = details;
   return error;
 }
 
@@ -40,7 +43,19 @@ export async function receiveIntent(req, res, next) {
       throw createValidationError(`Field "command" must not exceed ${MAX_COMMAND_LENGTH} characters.`);
     }
 
-    const analysis = await processIntentCommand(trimmedCommand, req.principal);
+    const browserCheck = validateBrowserContext(req.body.browserContext);
+    if (!browserCheck.valid) {
+      throw createValidationError(
+        'Invalid browserContext payload.',
+        'INVALID_BROWSER_CONTEXT',
+        browserCheck.errors
+      );
+    }
+
+    const analysis = await processIntentCommand(trimmedCommand, req.principal, {
+      browserContext: browserCheck.data,
+      browserContextSummary: browserCheck.untrustedSummary,
+    });
     const receivedAt = new Date().toISOString();
 
     if (analysis.outcome === 'clarification_required') {
@@ -93,12 +108,15 @@ export async function receiveIntent(req, res, next) {
     }
 
     const isPendingApproval = analysis.approval.approvalStatus === 'PENDING';
+    const isBlocked = analysis.workflow?.workflowStatus === 'BLOCKED';
 
     return res.status(200).json({
-      status: isPendingApproval ? 'approval_required' : 'success',
+      status: isPendingApproval ? 'approval_required' : isBlocked ? 'blocked' : 'success',
       message: isPendingApproval
         ? 'Approval is required before this workflow can proceed'
-        : 'Intent extracted, validated, planned, risk-assessed, and authorised',
+        : isBlocked
+          ? 'Workflow constructed in BLOCKED state'
+          : 'Intent extracted, validated, planned, risk-assessed, authorised, and workflow constructed',
       data: {
         command: trimmedCommand,
         extractedIntent: analysis.resolvedIntent,
@@ -110,6 +128,7 @@ export async function receiveIntent(req, res, next) {
         riskAssessment: analysis.riskAssessment,
         authorization: analysis.authorization,
         approval: analysis.approval,
+        workflow: analysis.workflow,
         eligibleForExecution: analysis.eligibleForExecution,
         receivedAt,
       },

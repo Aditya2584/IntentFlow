@@ -86,6 +86,21 @@ export const DATA_CLASSIFICATION_POLICY = {
       updatedAt: { sensitivity: 'INTERNAL', reason: 'Internal record update timestamp.' },
     },
   },
+  browser: {
+    entityBaselineSensitivity: 'INTERNAL',
+    baselineReason: 'Browser webpage context is treated as untrusted user-selected page content.',
+    fields: {},
+  },
+  cross_source: {
+    entityBaselineSensitivity: 'CONFIDENTIAL',
+    baselineReason: 'Cross-source workflows combine authorized business records with browser context.',
+    fields: {},
+  },
+  none: {
+    entityBaselineSensitivity: 'INTERNAL',
+    baselineReason: 'General workflow without direct database record exposure.',
+    fields: {},
+  },
 };
 
 export const SENSITIVITY_SCORE_WEIGHTS = {

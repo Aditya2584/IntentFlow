@@ -11,6 +11,7 @@ import {
   DEFAULT_APPROVAL_TTL_MS,
   determineApprovalPolicy,
 } from './approval-policy.js';
+import { resolveToolForAction } from '../workflow/tool-registry.js';
 import {
   validateApprovalEvaluationResult,
   validateApprovalTransition,
@@ -339,9 +340,13 @@ function canPrincipalViewRequest(request, principal) {
 export async function evaluateWorkflowEligibilityForApproval(requestRecord, options = {}) {
   const blockedReasons = [];
   const hasUnconfiguredExternalDelivery = Boolean(
-    requestRecord.actionPlan?.steps?.some(
-      (s) => s.action === 'deliver_report' && s.inputs?.destination !== 'download' && s.inputs?.configurationRequired
-    )
+    requestRecord.actionPlan?.steps?.some((s) => {
+      if (s.action === 'deliver_report') {
+        return s.inputs?.destination !== 'download' && s.inputs?.configurationRequired;
+      }
+      const tool = resolveToolForAction(s.action);
+      return tool && !tool.configured;
+    })
   );
 
   const authz = await authorizeActionPlan(

@@ -1,4 +1,5 @@
 import { SENSITIVITY_RANK } from '../risk/risk-policy.js';
+import { resolveToolForAction } from '../workflow/tool-registry.js';
 
 export const APPROVAL_POLICY_VERSION = '1.0';
 
@@ -86,6 +87,25 @@ export function determineApprovalPolicy({ actionPlan, riskAssessment }) {
     );
   }
 
+  const hasConsequentialStep = actionPlan.steps.some((s) => {
+    const tool = resolveToolForAction(s.action);
+    return tool?.sideEffectType === 'CONSEQUENTIAL';
+  });
+
+  const unconfiguredSteps = actionPlan.steps.filter((s) => {
+    const tool = resolveToolForAction(s.action);
+    if (s.action === 'deliver_report') {
+      return s.inputs.destination !== 'download' && s.inputs.configurationRequired;
+    }
+    return tool && !tool.configured;
+  });
+
+  if (hasConsequentialStep && !required) {
+    required = true;
+    requiredApproverRoles = isRestricted ? ['ADMIN'] : ['MANAGER', 'ADMIN'];
+    reasons.push('Consequential external or interactive action requires explicit approval.');
+  }
+
   if (hasExternalDelivery && isConfidentialOrHigher && !required) {
     required = true;
     requiredApproverRoles = ['MANAGER', 'ADMIN'];
@@ -98,10 +118,19 @@ export function determineApprovalPolicy({ actionPlan, riskAssessment }) {
     );
   }
 
+  for (const unconfigured of unconfiguredSteps) {
+    if (unconfigured.action !== 'deliver_report') {
+      const tool = resolveToolForAction(unconfigured.action);
+      reasons.push(
+        `Tool "${tool?.toolId || unconfigured.action}" is not configured; workflow cannot execute external action until configured.`
+      );
+    }
+  }
+
   return {
     required,
     requiredApproverRoles,
-    hasUnconfiguredExternalDelivery,
+    hasUnconfiguredExternalDelivery: hasUnconfiguredExternalDelivery || unconfiguredSteps.length > 0,
     reasons,
     policyVersion: APPROVAL_POLICY_VERSION,
   };

@@ -1,6 +1,11 @@
-import Customer from '../../models/Customer.js';
-import Order from '../../models/Order.js';
-import Payment from '../../models/Payment.js';
+import {
+  OPERATOR_BY_TYPE,
+  SCHEMA_REGISTRY,
+  getEntityFieldMap,
+  getRelationshipFilterTemplate,
+  resolveDerivedMetric,
+} from '../schema/schema-registry.js';
+import { isSupportedWebUrl } from '../browser/browser-context.schema.js';
 import {
   AGGREGATION_TYPES,
   DELIVERY_DESTINATIONS,
@@ -8,35 +13,12 @@ import {
   REPORT_FORMATS,
 } from './intent.schema.js';
 
-const ENTITY_MODELS = {
-  customers: Customer,
-  orders: Order,
-  payments: Payment,
-};
-
-const OPERATOR_BY_TYPE = {
-  Number: new Set([
-    'equals',
-    'not_equals',
-    'greater_than',
-    'less_than',
-    'greater_than_or_equal',
-    'less_than_or_equal',
-    'between',
-  ]),
-  String: new Set(['equals', 'not_equals', 'contains']),
-  Date: new Set([
-    'equals',
-    'not_equals',
-    'greater_than',
-    'less_than',
-    'greater_than_or_equal',
-    'less_than_or_equal',
-    'between',
-  ]),
-  ObjectId: new Set(['equals', 'not_equals']),
-  Boolean: new Set(['equals', 'not_equals']),
-};
+const NON_DB_TASK_CATEGORIES = new Set([
+  'BROWSER_RESEARCH',
+  'BROWSER_NAVIGATION',
+  'BROWSER_INTERACTION',
+  'EXTERNAL_COMMUNICATION',
+]);
 
 const VAGUE_DATE_PATTERN = /\b(recent|recently|lately|soon|sometime|earlier|a while ago)\b/i;
 const MEANINGFUL_DATE_PATTERN =
@@ -46,49 +28,9 @@ const SUPPORTED_OPERATIONS = new Set(OPERATION_TYPES);
 const SUPPORTED_FORMATS = new Set(REPORT_FORMATS);
 const SUPPORTED_DESTINATIONS = new Set(DELIVERY_DESTINATIONS);
 const SUPPORTED_AGGREGATIONS = new Set(AGGREGATION_TYPES);
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/**
- * Introspect a Mongoose model schema into a lookup map of allowed fields and metadata.
- */
-function buildFieldMap(model) {
-  const fieldMap = new Map();
-
-  for (const [pathName, schemaType] of Object.entries(model.schema.paths)) {
-    if (pathName === '__v') {
-      continue;
-    }
-
-    fieldMap.set(pathName, {
-      path: pathName,
-      instance: schemaType.instance,
-      enums: Array.isArray(schemaType.enumValues) && schemaType.enumValues.length > 0
-        ? schemaType.enumValues
-        : null,
-    });
-
-    if (schemaType.schema?.paths) {
-      for (const [subPath, subType] of Object.entries(schemaType.schema.paths)) {
-        if (subPath === '__v' || subPath === '_id') {
-          continue;
-        }
-        const fullPath = `${pathName}.${subPath}`;
-        fieldMap.set(fullPath, {
-          path: fullPath,
-          instance: subType.instance,
-          enums: Array.isArray(subType.enumValues) && subType.enumValues.length > 0
-            ? subType.enumValues
-            : null,
-        });
-      }
-    }
-  }
-
-  return fieldMap;
-}
-
-const ENTITY_FIELD_MAPS = Object.fromEntries(
-  Object.entries(ENTITY_MODELS).map(([entity, model]) => [entity, buildFieldMap(model)])
-);
+const ENTITY_FIELD_MAPS = SCHEMA_REGISTRY.entityFieldMaps;
 
 function normalizeString(val) {
   return typeof val === 'string' ? val.trim().toLowerCase() : val;
@@ -98,15 +40,12 @@ function validateDateExpression(expr) {
   if (typeof expr !== 'string' || expr.trim().length === 0) {
     return { valid: false, vague: false };
   }
-
   if (VAGUE_DATE_PATTERN.test(expr)) {
     return { valid: false, vague: true };
   }
-
   if (!MEANINGFUL_DATE_PATTERN.test(expr)) {
     return { valid: false, vague: false };
   }
-
   return { valid: true, vague: false };
 }
 
@@ -212,6 +151,8 @@ function validateFilterValue(filter, fieldMeta, errors, vagueDateFilters) {
 
 function detectFilterConflicts(filters, fieldMap) {
   const conflicts = [];
+  if (!fieldMap) return conflicts;
+
   const filtersByField = new Map();
 
   for (const filter of filters) {
@@ -225,13 +166,8 @@ function detectFilterConflicts(filters, fieldMap) {
     const fieldMeta = fieldMap.get(field);
     if (!fieldMeta) continue;
 
-    // 1. Contradictory equality / inequality conditions on the same field
-    const equalsValues = fieldFilters
-      .filter((f) => f.operator === 'equals')
-      .map((f) => f.value);
-    const notEqualsValues = fieldFilters
-      .filter((f) => f.operator === 'not_equals')
-      .map((f) => f.value);
+    const equalsValues = fieldFilters.filter((f) => f.operator === 'equals').map((f) => f.value);
+    const notEqualsValues = fieldFilters.filter((f) => f.operator === 'not_equals').map((f) => f.value);
 
     const uniqueEquals = new Map();
     for (const val of equalsValues) {
@@ -263,7 +199,6 @@ function detectFilterConflicts(filters, fieldMap) {
       }
     }
 
-    // 2. Numeric range contradictions (e.g., amount > 5000 AND amount < 1000, or between [max, min])
     if (fieldMeta.instance === 'Number') {
       let lowerBound = -Infinity;
       let lowerInclusive = true;
@@ -330,7 +265,66 @@ function detectFilterConflicts(filters, fieldMap) {
   return conflicts;
 }
 
+function validateQueryObjective(intentData, errors) {
+  const objective = intentData.query_objective;
+  if (!objective) return null;
+
+  const targetEntity = objective.group_by_entity || intentData.entity;
+
+  if (objective.relationship_filter) {
+    const relTemplate = getRelationshipFilterTemplate(objective.relationship_filter);
+    if (!relTemplate) {
+      errors.push({
+        field: 'query_objective.relationship_filter',
+        message: `Relationship condition "${objective.relationship_filter}" is not supported.`,
+      });
+      return null;
+    }
+    return getEntityFieldMap(relTemplate.targetEntity);
+  }
+
+  if (objective.metric) {
+    const metricDef = resolveDerivedMetric(objective.metric, targetEntity);
+    if (!metricDef) {
+      errors.push({
+        field: 'query_objective.metric',
+        message: `Metric "${objective.metric}" is not supported on entity "${targetEntity}".`,
+      });
+      return null;
+    }
+
+    const sourceMap = getEntityFieldMap(metricDef.sourceEntity);
+    if (
+      objective.comparison_dimension &&
+      !['month', 'monthly'].includes(objective.comparison_dimension.toLowerCase()) &&
+      sourceMap &&
+      !sourceMap.has(objective.comparison_dimension)
+    ) {
+      errors.push({
+        field: 'query_objective.comparison_dimension',
+        message: `Comparison dimension "${objective.comparison_dimension}" does not exist on "${metricDef.sourceEntity}".`,
+      });
+    }
+
+    return sourceMap;
+  }
+
+  if (objective.comparison_dimension && !['month', 'monthly'].includes(objective.comparison_dimension.toLowerCase())) {
+    const entityMap = getEntityFieldMap(targetEntity);
+    if (entityMap && !entityMap.has(objective.comparison_dimension)) {
+      errors.push({
+        field: 'query_objective.comparison_dimension',
+        message: `Comparison dimension "${objective.comparison_dimension}" does not exist on "${targetEntity}".`,
+      });
+    }
+  }
+
+  return null;
+}
+
 function validateOperations(operations, fieldMap, errors) {
+  const declaredAliases = new Set();
+
   for (const op of operations) {
     if (!SUPPORTED_OPERATIONS.has(op.type)) {
       errors.push({
@@ -340,13 +334,24 @@ function validateOperations(operations, fieldMap, errors) {
       continue;
     }
 
+    if (op.type === 'compare' || op.type === 'correlate') {
+      continue;
+    }
+
     if (op.type === 'sort' || op.type === 'group') {
+      if (!fieldMap) {
+        continue;
+      }
       if (!op.field) {
         errors.push({
           operation: op.type,
           field: null,
           message: `Cannot ${op.type} because no valid field was specified or the requested field is unsupported.`,
         });
+        continue;
+      }
+
+      if (op.type === 'sort' && declaredAliases.has(op.field)) {
         continue;
       }
 
@@ -375,6 +380,12 @@ function validateOperations(operations, fieldMap, errors) {
         });
         continue;
       }
+
+      if (op.alias && typeof op.alias === 'string' && op.alias.trim()) {
+        declaredAliases.add(op.alias.trim());
+      }
+
+      if (!fieldMap) continue;
 
       if (op.aggregation === 'count') {
         if (op.field !== null && !fieldMap.has(op.field)) {
@@ -444,27 +455,74 @@ function validateOperations(operations, fieldMap, errors) {
   }
 }
 
+function isNonDatabaseWorkflow(intentData) {
+  if (['browser', 'cross_source', 'none'].includes(intentData.entity)) {
+    return true;
+  }
+  if (intentData.task_category && NON_DB_TASK_CATEGORIES.has(intentData.task_category)) {
+    return !intentData.source_requirements?.requires_backend_data;
+  }
+  return ['browser_task', 'external_communication'].includes(intentData.intent);
+}
+
 /**
- * Validate business semantics of a Zod-validated intent against Mongoose schemas.
+ * Validate business semantics of a Zod-validated intent against Mongoose schemas,
+ * the Schema & Relationship Registry, browser URL rules, and communication constraints.
  * Does not modify the database or execute user queries.
  */
-export function validateSemantics(intentData) {
+export function validateSemantics(intentData, options = {}) {
   const errors = [];
   const vagueDateFilters = [];
   const unsupportedRequirements = [...intentData.unsupported_requirements];
 
-  const fieldMap = ENTITY_FIELD_MAPS[intentData.entity];
+  // Validate browser hint URLs if provided
+  if (intentData.browser_plan_hints?.target_urls?.length) {
+    for (const url of intentData.browser_plan_hints.target_urls) {
+      if (!isSupportedWebUrl(url)) {
+        errors.push({
+          field: 'browser_plan_hints.target_urls',
+          message: `Unsupported or invalid URL "${url}". Only http:// and https:// URLs are permitted.`,
+        });
+      }
+    }
+  }
 
-  if (!fieldMap) {
-    if (intentData.intent === 'unsupported' || unsupportedRequirements.length > 0) {
+  // Validate communication recipient format if provided for email
+  if (
+    intentData.communication?.requested &&
+    intentData.communication.channel === 'email' &&
+    intentData.communication.recipient &&
+    !EMAIL_REGEX.test(intentData.communication.recipient.trim())
+  ) {
+    // Let ambiguity service handle missing/non-email recipient phrases when appropriate,
+    // unless clearly malformed outside placeholder phrases
+    if (intentData.communication.recipient.includes('@')) {
+      errors.push({
+        field: 'communication.recipient',
+        message: `Invalid email address "${intentData.communication.recipient}".`,
+      });
+    }
+  }
+
+  const queryObjectiveFieldMap = validateQueryObjective(intentData, errors);
+  const queryPlanSourceMap = options.queryPlan?.sourceEntity
+    ? getEntityFieldMap(options.queryPlan.sourceEntity)
+    : null;
+  const entityFieldMap = getEntityFieldMap(intentData.entity);
+  const fieldMap = entityFieldMap;
+  const operationFieldMap = queryPlanSourceMap || queryObjectiveFieldMap || entityFieldMap;
+  const nonDbWorkflow = isNonDatabaseWorkflow(intentData);
+
+  if (!fieldMap && !nonDbWorkflow) {
+    if (intentData.intent === 'unsupported' || intentData.task_category === 'UNSUPPORTED' || unsupportedRequirements.length > 0) {
       if (unsupportedRequirements.length === 0) {
         unsupportedRequirements.push(
           `Entity "${intentData.entity}" is not supported. Supported entities are: payments, orders, customers.`
         );
       }
       return {
-        valid: true,
-        errors: [],
+        valid: errors.length === 0,
+        errors,
         conflicts: [],
         vagueDateFilters: [],
         unsupportedRequirements,
@@ -485,32 +543,35 @@ export function validateSemantics(intentData) {
     };
   }
 
-  for (const filter of intentData.filters) {
-    const fieldMeta = fieldMap.get(filter.field);
-    if (!fieldMeta) {
-      errors.push({
-        field: filter.field,
-        message: `Field "${filter.field}" does not exist on entity "${intentData.entity}".`,
-      });
-      continue;
-    }
+  const filterFieldMap = queryPlanSourceMap || fieldMap;
+  if (filterFieldMap) {
+    for (const filter of intentData.filters) {
+      const fieldMeta = filterFieldMap.get(filter.field) || fieldMap?.get(filter.field);
+      if (!fieldMeta) {
+        errors.push({
+          field: filter.field,
+          message: `Field "${filter.field}" does not exist on entity "${intentData.entity}".`,
+        });
+        continue;
+      }
 
-    const allowedOperators = OPERATOR_BY_TYPE[fieldMeta.instance];
-    if (!allowedOperators || !allowedOperators.has(filter.operator)) {
-      errors.push({
-        field: filter.field,
-        operator: filter.operator,
-        message: `Operator "${filter.operator}" is not compatible with field "${filter.field}" (${fieldMeta.instance}).`,
-      });
-      continue;
-    }
+      const allowedOperators = OPERATOR_BY_TYPE[fieldMeta.instance];
+      if (!allowedOperators || !allowedOperators.has(filter.operator)) {
+        errors.push({
+          field: filter.field,
+          operator: filter.operator,
+          message: `Operator "${filter.operator}" is not compatible with field "${filter.field}" (${fieldMeta.instance}).`,
+        });
+        continue;
+      }
 
-    validateFilterValue(filter, fieldMeta, errors, vagueDateFilters);
+      validateFilterValue(filter, fieldMeta, errors, vagueDateFilters);
+    }
   }
 
-  const conflicts = detectFilterConflicts(intentData.filters, fieldMap);
+  const conflicts = detectFilterConflicts(intentData.filters, filterFieldMap);
 
-  validateOperations(intentData.operations, fieldMap, errors);
+  validateOperations(intentData.operations, operationFieldMap, errors);
 
   const { delivery } = intentData;
   if (delivery.requested && delivery.destination) {

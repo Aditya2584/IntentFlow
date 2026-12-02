@@ -7,6 +7,7 @@ import {
   getApprovalRequestById,
   listApprovalRequests,
 } from '../services/approval/approval.service.js';
+import { constructWorkflowFromApproval } from '../services/workflow/workflow-builder.service.js';
 
 function createBadRequestError(message, code = 'INVALID_REQUEST', details = null) {
   const error = new Error(message);
@@ -131,10 +132,18 @@ export async function approveRequest(req, res, next) {
       body: req.body,
     });
 
+    const workflow = await constructWorkflowFromApproval({
+      requestId: result.approvalRequest.requestId,
+      principal: req.principal,
+    });
+
     return res.status(200).json({
       status: 'success',
       message: 'Approval request approved',
-      data: result,
+      data: {
+        ...result,
+        workflow,
+      },
     });
   } catch (error) {
     return next(error);
