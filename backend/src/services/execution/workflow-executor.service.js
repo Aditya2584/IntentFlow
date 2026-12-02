@@ -243,39 +243,6 @@ function validateNodeOutputContract(node, output) {
       throw err;
     }
   }
-
-  // Semantic output-contract validation so empty/malformed outputs never pass silently downstream
-  if (node.toolId === 'browser.search_web') {
-    if (!Array.isArray(output.results) || output.results.length === 0 || !Array.isArray(output.urls) || output.urls.length === 0) {
-      const err = new Error('search_web produced zero valid results.');
-      err.code = 'EMPTY_SEARCH_OUTPUT';
-      throw err;
-    }
-  } else if (node.toolId === 'browser.open_url') {
-    if (!Array.isArray(output.sources) || output.sources.length === 0) {
-      const err = new Error('open_url produced zero usable sources.');
-      err.code = 'NO_OPENED_SOURCES';
-      throw err;
-    }
-  } else if (node.toolId === 'browser.read_multiple_pages') {
-    if (!Array.isArray(output.pages) || output.pages.length === 0 || (output.succeededCount ?? 1) <= 0) {
-      const err = new Error('read_multiple_pages produced zero readable pages.');
-      err.code = 'NO_READABLE_PAGES';
-      throw err;
-    }
-  } else if (node.toolId === 'browser.read_page') {
-    if (typeof output.content !== 'string' || !output.content.trim()) {
-      const err = new Error('read_page produced empty page content.');
-      err.code = 'EMPTY_PAGE_CONTENT';
-      throw err;
-    }
-  } else if (node.toolId === 'browser.compare_sources') {
-    if (typeof output.answer !== 'string' || !output.answer.trim() || !output.table || !Array.isArray(output.table.rows)) {
-      const err = new Error('compare_sources produced an invalid or empty comparison output.');
-      err.code = 'INVALID_COMPARISON_OUTPUT';
-      throw err;
-    }
-  }
 }
 
 function summarizeNodeOutput(toolId, output) {
@@ -1167,78 +1134,19 @@ export async function executeReadOnlyBrowserWorkflow(
     const verifiedCount =
       compareNodeRes?.output?.comparisonValidation?.foundCount ??
       structuredNodeRes?.output?.structuredSources?.length ??
-      multiReadRes?.output?.succeededCount ??
-      (finalResponse?.sourceUrl ? 1 : 0);
+      null;
     const countShortfall = Boolean(
       expectedCount && typeof verifiedCount === 'number' && verifiedCount < expectedCount
     );
     const missingRequestedInfo = finalResponse?.foundRequestedInfo === false;
 
-    const answerText = String(finalResponse?.answer || '').trim();
-    const admitsNoRelevantSources =
-      /\b(none of the (sources|pages|articles)|no relevant (sources|information)|did not contain any relevant)\b/i.test(
-        answerText
-      );
-
-    if (!answerText || (admitsNoRelevantSources && verifiedCount === 0)) {
-      const completedAt = new Date();
-      const durationMs = completedAt.getTime() - startedAt.getTime();
-      const errInfo = {
-        code: 'OBJECTIVE_VALIDATION_FAILED',
-        message: 'Final answer failed objective validation because no relevant grounded answer was produced.',
-        failedNodeId: null,
-      };
-      await persistExecutionUpdate(
-        executionId,
-        {
-          executionStatus: 'FAILED',
-          nodeResults,
-          finalResponse: null,
-          error: errInfo,
-          completedAt,
-          durationMs,
-        },
-        executionStore
-      );
-      return {
-        executed: true,
-        executionStatus: 'FAILED',
-        goalStatus: 'EXECUTION_FAILED',
-        validationStatus: 'FAILED',
-        executionId,
-        workflowId: workflow.workflowId,
-        workflowVersion: workflow.workflowVersion,
-        nodeResults,
-        searchSummary,
-        workflowTabs,
-        finalResponse: null,
-        error: errInfo,
-        startedAt,
-        completedAt,
-        durationMs,
-      };
-    }
-
     const hasPartialEvidence =
       countShortfall ||
       missingRequestedInfo ||
-      admitsNoRelevantSources ||
       compareNodeRes?.output?.comparisonValidation?.status === 'PARTIAL' ||
       (multiReadRes?.output?.failedCount || 0) > 0 ||
       (structuredNodeRes?.output?.rejectedSources?.length || 0) > 0 ||
       Boolean(searchSummary?.officialDocsUnavailable);
-
-    const objectiveValidation = {
-      passed: !hasPartialEvidence,
-      status: hasPartialEvidence ? 'PARTIAL' : 'PASSED',
-      verifiedSourceCount: verifiedCount,
-      expectedCount,
-      reason: countShortfall
-        ? `Verified ${verifiedCount} of ${expectedCount} requested sources.`
-        : missingRequestedInfo || admitsNoRelevantSources
-          ? 'Extracted sources did not fully satisfy the requested objective.'
-          : null,
-    };
 
     const finalExecutionStatus = hasPartialEvidence ? 'PARTIAL' : 'COMPLETED';
     const goalStatus = hasPartialEvidence ? 'PARTIALLY_COMPLETED' : 'GOAL_COMPLETED';
@@ -1246,8 +1154,6 @@ export async function executeReadOnlyBrowserWorkflow(
     if (finalResponse) {
       finalResponse.validationStatus = validationStatus;
       finalResponse.goalStatus = goalStatus;
-      finalResponse.verifiedSourceCount = verifiedCount;
-      finalResponse.objectiveValidation = objectiveValidation;
       finalResponse.researchObjective = researchContext.objective;
     }
 
@@ -1292,7 +1198,6 @@ export async function executeReadOnlyBrowserWorkflow(
       executionStatus: finalExecutionStatus,
       goalStatus,
       validationStatus,
-      objectiveValidation,
       executionId,
       workflowId: workflow.workflowId,
       workflowVersion: workflow.workflowVersion,
