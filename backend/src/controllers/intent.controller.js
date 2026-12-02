@@ -109,6 +109,8 @@ export async function receiveIntent(req, res, next) {
 
     const isPendingApproval = analysis.approval.approvalStatus === 'PENDING';
     const isBlocked = analysis.workflow?.workflowStatus === 'BLOCKED';
+    const isExecutedCompleted = analysis.execution?.executionStatus === 'COMPLETED';
+    const isExecutionFailed = analysis.execution?.executionStatus === 'FAILED';
 
     return res.status(200).json({
       status: isPendingApproval ? 'approval_required' : isBlocked ? 'blocked' : 'success',
@@ -116,7 +118,11 @@ export async function receiveIntent(req, res, next) {
         ? 'Approval is required before this workflow can proceed'
         : isBlocked
           ? 'Workflow constructed in BLOCKED state'
-          : 'Intent extracted, validated, planned, risk-assessed, authorised, and workflow constructed',
+          : isExecutedCompleted
+            ? 'Read-only browser workflow executed and final response generated'
+            : isExecutionFailed
+              ? 'Read-only browser workflow execution failed'
+              : 'Intent extracted, validated, planned, risk-assessed, authorised, and workflow constructed',
       data: {
         command: trimmedCommand,
         extractedIntent: analysis.resolvedIntent,
@@ -130,6 +136,8 @@ export async function receiveIntent(req, res, next) {
         approval: analysis.approval,
         workflow: analysis.workflow,
         eligibleForExecution: analysis.eligibleForExecution,
+        execution: analysis.execution || null,
+        finalResponse: analysis.finalResponse || null,
         receivedAt,
       },
     });

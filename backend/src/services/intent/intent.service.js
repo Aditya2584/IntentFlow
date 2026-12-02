@@ -11,6 +11,10 @@ import { assessWorkflowRisk } from '../risk/risk-assessment.service.js';
 import { authorizeActionPlan } from '../authorization/permission.service.js';
 import { evaluateApprovalRequirements } from '../approval/approval.service.js';
 import { buildWorkflow } from '../workflow/workflow-builder.service.js';
+import {
+  canAutoExecuteReadOnlyBrowserWorkflow,
+  executeReadOnlyBrowserWorkflow,
+} from '../execution/workflow-executor.service.js';
 
 const DEFAULT_GEMINI_MAX_RETRIES = Number.parseInt(process.env.GEMINI_MAX_RETRIES || '2', 10);
 const DEFAULT_RETRY_BASE_DELAY_MS = 300;
@@ -392,6 +396,56 @@ export async function processIntentCommand(command, principal, options = {}) {
     approval.approvalStatus === 'NOT_REQUIRED' &&
     !approval.hasUnconfiguredExternalDelivery;
 
+  const browserExecCheck = canAutoExecuteReadOnlyBrowserWorkflow({
+    workflow,
+    authorization,
+    approval,
+  });
+
+  let execution = {
+    executed: false,
+    executionStatus: 'NOT_EXECUTED',
+    reason: browserExecCheck.reason,
+    executionId: null,
+    workflowId: workflow?.workflowId || null,
+    workflowVersion: workflow?.workflowVersion ?? null,
+    nodeResults: [],
+    finalResponse: null,
+    error: null,
+    durationMs: 0,
+  };
+
+  if (options.autoExecuteReadOnlyBrowser !== false && browserExecCheck.eligible) {
+    const offlineFallbackSynthesizer =
+      options.rawIntentOverride && !options.synthesizer && !options.client
+        ? async ({ command: cmd, pageData }) => ({
+            answer: pageData.content
+              ? `Based on "${pageData.title || pageData.url}": ${pageData.content.slice(0, 280)}`
+              : `No visible text content was available for "${cmd}".`,
+            foundRequestedInfo: Boolean(pageData.content),
+            missingDetails: pageData.content ? null : 'No visible page text extracted.',
+            selectedVariant: null,
+            availableOptions: [],
+            evidenceSnippets: pageData.content ? [pageData.content.slice(0, 140)] : [],
+          })
+        : options.synthesizer;
+
+    execution = await executeReadOnlyBrowserWorkflow(
+      {
+        workflow,
+        command: typeof command === 'string' ? command.trim() : '',
+        principal,
+        authorization,
+        approval,
+        browserContext,
+      },
+      {
+        ...options,
+        synthesizer: offlineFallbackSynthesizer,
+      }
+    );
+  }
+
   return {
     ...analysis,
     actionPlan,
@@ -407,5 +461,7 @@ export async function processIntentCommand(command, principal, options = {}) {
     },
     workflow,
     eligibleForExecution,
+    execution,
+    finalResponse: execution?.finalResponse || null,
   };
 }
