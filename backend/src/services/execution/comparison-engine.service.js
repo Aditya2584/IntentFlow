@@ -342,6 +342,28 @@ export async function extractStructuredForSources(
         priceVerified: eligibility.priceVerified,
       });
     }
+
+    if (valid.length === 0 && rejected.length > 0 && !strictProductValidation) {
+      const roundupMatches = rejected.filter((r) => {
+        const reason = String(r.rejectionReason || '');
+        if (/exceeds budget|Entity relevance/i.test(reason)) return false;
+        const text = `${r.subjectName || ''} ${r.sourceTitle || ''} ${r.sourceUrl || ''} ${r.summary || ''}`.toLowerCase();
+        return /\b(best|top|list|guide|under|compare|comparison)\b/.test(text);
+      });
+      for (const item of roundupMatches) {
+        valid.push({
+          ...item,
+          priceVerified: false,
+        });
+      }
+      if (roundupMatches.length > 0) {
+        const promotedSet = new Set(roundupMatches);
+        for (let i = rejected.length - 1; i >= 0; i -= 1) {
+          if (promotedSet.has(rejected[i])) rejected.splice(i, 1);
+        }
+      }
+    }
+
     return { valid, rejected, duplicateProductCount };
   };
 

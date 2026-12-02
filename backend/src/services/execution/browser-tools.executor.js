@@ -194,6 +194,38 @@ function executeReadPage({ node, browserContext, resolvedInputs }) {
   };
 }
 
+function normalizeUrlKey(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    parsed.hash = '';
+    if (parsed.pathname !== '/' && parsed.pathname.endsWith('/')) {
+      parsed.pathname = parsed.pathname.slice(0, -1);
+    }
+    return parsed.href.toLowerCase();
+  } catch {
+    return String(rawUrl || '').trim().replace(/\/$/, '').toLowerCase();
+  }
+}
+
+function findPreExtractedTabForUrl(url, browserContext) {
+  if (!url || !browserContext) return null;
+  const targetKey = normalizeUrlKey(url);
+  const candidates = [
+    ...(Array.isArray(browserContext.selectedTabs) ? browserContext.selectedTabs : []),
+    ...(Array.isArray(browserContext.sources) ? browserContext.sources : []),
+  ];
+  return (
+    candidates.find(
+      (t) =>
+        t &&
+        t.accessStatus !== 'restricted' &&
+        t.extractedContent &&
+        String(t.extractedContent).trim().length > 0 &&
+        normalizeUrlKey(t.url) === targetKey
+    ) || null
+  );
+}
+
 function resolveTabRecordFromUpstream(upstream, options) {
   if (!upstream) return null;
   if (typeof upstream === 'object' && (upstream.finalUrl || upstream.url)) {
@@ -221,15 +253,16 @@ async function executeExtractContent({ node, browserContext, resolvedInputs, opt
   }
 
   if (upstreamUrl && isSupportedWebUrl(upstreamUrl) && upstreamUrl !== activeUrl) {
+    const preTab = findPreExtractedTabForUrl(upstreamUrl, browserContext);
     const readRes = await readMultiplePages(
       {
         sources: [
           {
             sourceId: `SRC-${node.nodeId}`,
             sourceKind: 'workflow_tab',
-            tabId: resolvedTab?.tabId || upstream?.tabId || null,
+            tabId: resolvedTab?.tabId || upstream?.tabId || preTab?.tabId || null,
             url: upstreamUrl,
-            title: resolvedTab?.title || upstream?.title || upstreamUrl,
+            title: resolvedTab?.title || upstream?.title || preTab?.title || upstreamUrl,
             domain: (() => {
               try {
                 return new URL(upstreamUrl).hostname;
@@ -237,7 +270,8 @@ async function executeExtractContent({ node, browserContext, resolvedInputs, opt
                 return null;
               }
             })(),
-            extractedContent: resolvedTab?.extractedContent || upstream?.extractedContent || null,
+            extractedContent:
+              resolvedTab?.extractedContent || upstream?.extractedContent || preTab?.extractedContent || null,
           },
         ],
       },
@@ -511,19 +545,21 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
     }
 
     for (const url of candidateUrls) {
+      const preTab = findPreExtractedTabForUrl(url, browserContext);
       let navResult = null;
-      if (typeof options?.tabNavigator === 'function') {
+      if (!preTab?.extractedContent && typeof options?.tabNavigator === 'function') {
         navResult = await options.tabNavigator(url, { active: false });
       }
       const tabRecord = tracker.registerOpenedTab({
         url,
         finalUrl: navResult?.finalUrl || url,
-        title: navResult?.title || null,
-        tabId: navResult?.tabId || null,
+        title: navResult?.title || preTab?.title || null,
+        tabId: navResult?.tabId || preTab?.tabId || null,
         status: navResult?.status || 'loaded',
         error: navResult?.error || null,
       });
       openedTabs.push(tabRecord);
+      const resolvedContent = navResult?.extractedContent || preTab?.extractedContent || null;
       sources.push({
         sourceId: tabRecord.sourceId,
         sourceKind: 'workflow_tab',
@@ -531,9 +567,9 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
         url: tabRecord.url,
         title: tabRecord.title,
         domain: new URL(tabRecord.url).hostname,
-        extractedContent: navResult?.extractedContent || null,
-        metadata: null,
-        extractionStatus: navResult?.extractedContent ? 'extracted' : 'not_requested',
+        extractedContent: resolvedContent,
+        metadata: preTab?.metadata || null,
+        extractionStatus: resolvedContent ? 'extracted' : 'not_requested',
         timestamp: tabRecord.openedAt,
         error: tabRecord.error,
       });

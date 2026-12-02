@@ -195,6 +195,20 @@ function normalizeSearchUrl(rawUrl) {
  * Deterministically score a candidate search result for relevance against the query keywords
  * and requested authority. Rejects unrelated pages before opening or extracting them.
  */
+const NON_EXTRACTABLE_VIDEO_SOCIAL_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'instagram.com',
+  'www.instagram.com',
+  'tiktok.com',
+  'www.tiktok.com',
+]);
+
 export function evaluateSearchResultRelevance(
   item,
   { query, keywords = null, preferOfficialDocs = false, catalogEntry = null, researchContext = null } = {}
@@ -202,6 +216,22 @@ export function evaluateSearchResultRelevance(
   const cleanUrl = normalizeSearchUrl(item?.url || '');
   if (!cleanUrl) {
     return { relevant: false, relevanceScore: 0, authorityType: 'third_party', reason: 'Invalid URL' };
+  }
+
+  try {
+    const host = new URL(cleanUrl).hostname.toLowerCase();
+    const queryLower = String(query || '').toLowerCase();
+    const explicitlyWantsVideoOrSocial = /\b(youtube|video|facebook|instagram|tiktok)\b/.test(queryLower);
+    if (!explicitlyWantsVideoOrSocial && NON_EXTRACTABLE_VIDEO_SOCIAL_HOSTS.has(host)) {
+      return {
+        relevant: false,
+        relevanceScore: 0,
+        authorityType: 'third_party',
+        reason: `Non-article video/social domain (${host}) cannot be reliably extracted as text.`,
+      };
+    }
+  } catch {
+    // ignore URL parse error; handled above
   }
 
   if (researchContext?.targetEntities?.length > 0) {

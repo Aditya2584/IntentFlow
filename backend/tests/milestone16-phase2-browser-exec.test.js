@@ -431,3 +431,64 @@ test('M16-P2-12: performWebSearch uses Serper API when serperApiKey is set and f
     globalThis.fetch = origFetch;
   }
 });
+
+test('M16-P2-13: browser.open_url and read_multiple_pages reuse pre-extracted Chrome selectedTabs without node fetch', async () => {
+  const { executeReadOnlyBrowserNode } = await import('../src/services/execution/browser-tools.executor.js');
+  const blockedUrl = 'https://www.91mobiles.com/list-of-phones/gaming-phones-under-30000';
+  const browserContext = {
+    sessionId: 'bridge-test',
+    source: 'chrome_extension',
+    timestamp: '2026-12-02T16:50:00.000Z',
+    availability: { status: 'restricted', reason: 'New tab' },
+    grantedPermissions: {
+      origins: ['https://www.91mobiles.com/*'],
+      allowActiveTab: false,
+      allowSelectedTabs: true,
+      allowNewTabs: true,
+      extractionPermitted: true,
+    },
+    activeTab: null,
+    selectedTabs: [
+      {
+        tabId: '501',
+        url: blockedUrl,
+        title: 'Best Gaming Phones Under 30000 - 91mobiles',
+        accessStatus: 'accessible',
+        metadata: { domain: 'www.91mobiles.com', extractionStatus: 'extracted' },
+        extractedContent: 'Poco F6 5G Rs 29,999 Snapdragon 8s Gen 3. OnePlus Nord 4 Rs 29,999.',
+        userSelected: true,
+        isActive: false,
+      },
+    ],
+  };
+
+  const openRes = await executeReadOnlyBrowserNode({
+    node: { nodeId: 'node_2_open_url', toolId: 'browser.open_url', inputs: {} },
+    browserContext,
+    resolvedInputs: { inputRef: { urls: [blockedUrl] } },
+    options: {},
+  });
+
+  assert.equal(openRes.sources.length, 1);
+  assert.equal(openRes.sources[0].extractionStatus, 'extracted');
+  assert.match(openRes.sources[0].extractedContent, /Poco F6 5G/);
+
+  const readRes = await executeReadOnlyBrowserNode({
+    node: {
+      nodeId: 'node_3_read_multiple_pages',
+      toolId: 'browser.read_multiple_pages',
+      inputs: { inputRefs: [{ sourceNodeId: 'node_2_open_url', outputField: 'sources' }] },
+    },
+    browserContext,
+    resolvedInputs: { inputRefs: [openRes.sources] },
+    options: {
+      pageFetcher: async () => {
+        throw new Error('pageFetcher should not be called when Chrome pre-extracted content is present');
+      },
+    },
+  });
+
+  assert.equal(readRes.succeededCount, 1);
+  assert.equal(readRes.failedCount, 0);
+  assert.match(readRes.pages[0].extractedContent, /Poco F6 5G/);
+});
