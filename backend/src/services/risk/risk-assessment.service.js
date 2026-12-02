@@ -499,6 +499,10 @@ function assessSingleAction(step, context) {
     case 'filter_page':
     case 'get_page_metadata':
     case 'get_selected_text':
+    case 'get_multiple_sources':
+    case 'read_multiple_pages':
+    case 'extract_structured_information':
+    case 'compare_sources':
       return assessBrowserOrAnalysisAction(step, context);
     case 'compose_email':
     case 'send_email':

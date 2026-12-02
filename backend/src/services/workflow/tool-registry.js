@@ -201,6 +201,40 @@ const getSelectedTextInputSchema = z
   })
   .strict();
 
+const getMultipleSourcesInputSchema = z
+  .object({
+    urls: z.array(safeWebUrlSchema).max(20).default([]),
+    includeActiveTab: z.boolean().default(true),
+    includeSelectedTabs: z.boolean().default(true),
+  })
+  .strict();
+
+const readMultiplePagesInputSchema = z
+  .object({
+    maxCharsPerSource: z.number().int().min(500).max(25000).default(10000),
+    concurrency: z.number().int().min(1).max(5).default(3),
+    timeoutMs: z.number().int().min(1000).max(30000).default(10000),
+    inputRef: dataRefZodSchema,
+  })
+  .strict();
+
+const extractStructuredInfoInputSchema = z
+  .object({
+    criteria: z.array(z.string().trim().min(1)).max(20).default([]),
+    objective: z.string().trim().min(1),
+    inputRef: dataRefZodSchema,
+  })
+  .strict();
+
+const compareSourcesInputSchema = z
+  .object({
+    criteria: z.array(z.string().trim().min(1)).max(20).default([]),
+    objective: z.string().trim().min(1),
+    recommend: z.boolean().default(false),
+    inputRef: dataRefZodSchema,
+  })
+  .strict();
+
 const clickInputSchema = z
   .object({
     targetDescription: z.string().trim().min(1),
@@ -794,6 +828,102 @@ const RAW_TOOL_REGISTRY = {
     hasExternalSideEffects: false,
     configured: true,
     timeoutMs: 5000,
+    retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
+    failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
+  }),
+  get_multiple_sources: Object.freeze({
+    toolId: 'browser.get_multiple_sources',
+    category: 'BROWSER',
+    actionType: 'get_multiple_sources',
+    description: 'Collect and validate user-provided URLs, active tab, and selected tabs as distinct research sources.',
+    supportedOperations: ['get_multiple_sources'],
+    isEntryPoint: true,
+    acceptedInputTypes: [],
+    requiredRefKey: null,
+    defaultSourceField: 'sources',
+    outputType: 'browser_tab_list',
+    outputFields: ['sources', 'sourceUrls', 'records'],
+    inputSchema: getMultipleSourcesInputSchema,
+    outputSchema: buildOutputSchema('browser_tab_list', ['sources', 'sourceUrls', 'records']),
+    requiredPermissions: ['browser:read_page'],
+    riskClassification: 'LOW',
+    sideEffectType: 'READ_ONLY',
+    isReadOnly: true,
+    hasExternalSideEffects: false,
+    configured: true,
+    timeoutMs: 5000,
+    retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
+    failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
+  }),
+  read_multiple_pages: Object.freeze({
+    toolId: 'browser.read_multiple_pages',
+    category: 'BROWSER',
+    actionType: 'read_multiple_pages',
+    description: 'Independently extract readable content from multiple validated HTTP/HTTPS sources with bounded concurrency.',
+    supportedOperations: ['read_multiple_pages'],
+    isEntryPoint: false,
+    acceptedInputTypes: ['browser_tab_list'],
+    requiredRefKey: 'inputRef',
+    defaultSourceField: 'sources',
+    outputType: 'extracted_content',
+    outputFields: ['pages', 'sourceUrls', 'records', 'content'],
+    inputSchema: readMultiplePagesInputSchema,
+    outputSchema: buildOutputSchema('extracted_content', ['pages', 'sourceUrls', 'records', 'content']),
+    requiredPermissions: ['browser:read_page'],
+    riskClassification: 'LOW',
+    sideEffectType: 'READ_ONLY',
+    isReadOnly: true,
+    hasExternalSideEffects: false,
+    configured: true,
+    timeoutMs: 25000,
+    retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
+    failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
+  }),
+  extract_structured_information: Object.freeze({
+    toolId: 'browser.extract_structured_information',
+    category: 'BROWSER',
+    actionType: 'extract_structured_information',
+    description: 'Extract source-attributed structured attributes and criteria from multiple extracted webpages.',
+    supportedOperations: ['extract_structured_information'],
+    isEntryPoint: false,
+    acceptedInputTypes: ['extracted_content', 'page_content'],
+    requiredRefKey: 'inputRef',
+    defaultSourceField: 'pages',
+    outputType: 'extracted_content',
+    outputFields: ['structuredSources', 'criteria', 'sourceUrls', 'records'],
+    inputSchema: extractStructuredInfoInputSchema,
+    outputSchema: buildOutputSchema('extracted_content', ['structuredSources', 'criteria', 'sourceUrls', 'records']),
+    requiredPermissions: ['browser:read_page'],
+    riskClassification: 'LOW',
+    sideEffectType: 'READ_ONLY',
+    isReadOnly: true,
+    hasExternalSideEffects: false,
+    configured: true,
+    timeoutMs: 20000,
+    retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
+    failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
+  }),
+  compare_sources: Object.freeze({
+    toolId: 'browser.compare_sources',
+    category: 'BROWSER',
+    actionType: 'compare_sources',
+    description: 'Compare structured attributes across multiple sources, surfacing differences, conflicts, and missing fields.',
+    supportedOperations: ['compare_sources'],
+    isEntryPoint: false,
+    acceptedInputTypes: ['extracted_content'],
+    requiredRefKey: 'inputRef',
+    defaultSourceField: 'structuredSources',
+    outputType: 'comparison_result',
+    outputFields: ['comparison', 'table', 'conflicts', 'missingInfo', 'sourceUrls'],
+    inputSchema: compareSourcesInputSchema,
+    outputSchema: buildOutputSchema('comparison_result', ['comparison', 'table', 'conflicts', 'missingInfo', 'sourceUrls']),
+    requiredPermissions: ['browser:read_page'],
+    riskClassification: 'LOW',
+    sideEffectType: 'READ_ONLY',
+    isReadOnly: true,
+    hasExternalSideEffects: false,
+    configured: true,
+    timeoutMs: 15000,
     retryPolicy: Object.freeze({ maxAttempts: 1, backoffMs: 0, strategy: 'none' }),
     failureHandling: Object.freeze({ onFailure: 'FAIL_WORKFLOW', skipDownstream: true }),
   }),

@@ -17,6 +17,10 @@ const VIEWER_READ_ONLY_ACTIONS = [
   'read_page',
   'get_page_metadata',
   'get_selected_text',
+  'get_multiple_sources',
+  'read_multiple_pages',
+  'extract_structured_information',
+  'compare_sources',
 ];
 
 const ANALYST_ALLOWED_ACTIONS = [
@@ -40,6 +44,10 @@ const ANALYST_ALLOWED_ACTIONS = [
   'filter_page',
   'get_page_metadata',
   'get_selected_text',
+  'get_multiple_sources',
+  'read_multiple_pages',
+  'extract_structured_information',
+  'compare_sources',
   'compose_email',
   'send_email',
 ];

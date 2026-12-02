@@ -236,6 +236,32 @@ function isUnifiedBrowserOrCrossSource(intent, queryPlan = null) {
   return intent.operations.some((op) => op.type === 'compare' || op.type === 'correlate');
 }
 
+function extractComparisonCriteria(intent, extractionGoal) {
+  const criteria = new Set();
+  const hints = intent.browser_plan_hints || {};
+  if (Array.isArray(hints.comparison_targets)) {
+    for (const item of hints.comparison_targets) {
+      if (typeof item === 'string' && item.trim() && !/^https?:\/\//i.test(item.trim())) {
+        criteria.add(item.trim());
+      }
+    }
+  }
+  const text = String(extractionGoal || intent.interpretation_summary || '');
+  const basedOnMatch =
+    text.match(/(?:based on|criteria|focusing on|by)\s+([^.?!]+)/i) ||
+    text.match(/(?:comparing|compare)\s+([^.?!]+)/i);
+  if (basedOnMatch?.[1]) {
+    const parts = basedOnMatch[1]
+      .split(/,|\band\b|\bvs\.?\b/i)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s.length <= 45 && !/^https?:\/\//i.test(s));
+    for (const part of parts) {
+      criteria.add(part);
+    }
+  }
+  return Array.from(criteria).slice(0, 12);
+}
+
 function planBrowserSteps(intent, browserContext, startIndex) {
   const steps = [];
   let idx = startIndex;
@@ -244,8 +270,124 @@ function planBrowserSteps(intent, browserContext, startIndex) {
   const extractionGoal = hints.extraction_goal || intent.interpretation_summary;
   const producerStepIds = [];
 
-  // 1. Existing tab(s) branch
+  const normalizeUrl = (u) => {
+    try {
+      const p = new URL(u.trim());
+      p.hash = '';
+      if (p.pathname !== '/' && p.pathname.endsWith('/')) p.pathname = p.pathname.slice(0, -1);
+      return p.href;
+    } catch {
+      return u.trim();
+    }
+  };
+
+  const tabNormalizedUrls = new Set(
+    [
+      browserContext?.activeTab?.url,
+      ...(Array.isArray(browserContext?.selectedTabs) ? browserContext.selectedTabs.map((t) => t.url) : []),
+    ]
+      .filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+      .map(normalizeUrl)
+  );
+
+  const uniqueExplicitUrls = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(hints.target_urls) ? hints.target_urls : []),
+        ...(Array.isArray(browserContext?.explicitUrls) ? browserContext.explicitUrls : []),
+      ]
+        .filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+        .map((u) => u.trim())
+    )
+  );
+  const additionalExplicitUrls = uniqueExplicitUrls.filter((u) => !tabNormalizedUrls.has(normalizeUrl(u)));
   const selectedTabsCount = browserContext?.selectedTabs?.length || 0;
+  const hasActiveTab = Boolean(browserContext?.activeTab);
+  const totalUniqueSources = additionalExplicitUrls.length + tabNormalizedUrls.size;
+
+  const isMultiUrlResearch =
+    !sr.requires_web_search &&
+    !sr.requires_new_tab &&
+    !hints.interaction_actions?.includes('click') &&
+    !hints.interaction_actions?.includes('filter') &&
+    (uniqueExplicitUrls.length >= 2 ||
+      (additionalExplicitUrls.length >= 1 && (sr.requires_existing_tab || hasActiveTab || selectedTabsCount >= 1)) ||
+      (selectedTabsCount >= 2 && !sr.requires_web_search) ||
+      (sr.requires_multiple_sources && totalUniqueSources >= 2));
+
+  if (isMultiUrlResearch) {
+    const criteria = extractComparisonCriteria(intent, extractionGoal);
+    const sourcesStep = buildStep(
+      idx++,
+      'get_multiple_sources',
+      `Collect and validate ${Math.max(2, totalUniqueSources)} research sources`,
+      {
+        urls: uniqueExplicitUrls,
+        includeActiveTab: Boolean(sr.requires_existing_tab || hasActiveTab),
+        includeSelectedTabs: selectedTabsCount > 0,
+      },
+      [],
+      'browser_tab_list'
+    );
+    steps.push(sourcesStep);
+
+    const readStep = buildStep(
+      idx++,
+      'read_multiple_pages',
+      'Extract readable content independently from each source',
+      {
+        maxCharsPerSource: 10000,
+        concurrency: 3,
+        timeoutMs: 10000,
+      },
+      [sourcesStep.stepId],
+      'extracted_content'
+    );
+    steps.push(readStep);
+
+    const extractStep = buildStep(
+      idx++,
+      'extract_structured_information',
+      `Extract source-attributed structured attributes (${extractionGoal})`,
+      {
+        criteria,
+        objective: extractionGoal,
+      },
+      [readStep.stepId],
+      'extracted_content'
+    );
+    steps.push(extractStep);
+
+    const wantsCompare =
+      intent.operations.some((op) => op.type === 'compare') ||
+      intent.expected_result_type === 'comparison' ||
+      /\b(compare|comparison|versus|vs\.?|differences?)\b/i.test(`${extractionGoal} ${intent.interpretation_summary}`);
+
+    if (wantsCompare) {
+      const compareStep = buildStep(
+        idx++,
+        'compare_sources',
+        'Compare extracted attributes, differences, missing info, and conflicts across sources',
+        {
+          criteria,
+          objective: extractionGoal,
+          recommend: /\b(recommend|best|which\s+should|better)\b/i.test(
+            `${extractionGoal} ${intent.interpretation_summary}`
+          ),
+        },
+        [extractStep.stepId],
+        'comparison_result'
+      );
+      steps.push(compareStep);
+      producerStepIds.push(compareStep.stepId);
+    } else {
+      producerStepIds.push(extractStep.stepId);
+    }
+
+    return { steps, nextIndex: idx, producerStepIds };
+  }
+
+  // 1. Existing tab(s) branch
   if (sr.requires_selected_tabs || selectedTabsCount >= 2) {
     const selectedStep = buildStep(
       idx++,

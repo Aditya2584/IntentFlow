@@ -33,6 +33,10 @@ export const ACTION_TYPES = [
   'filter_page',
   'get_page_metadata',
   'get_selected_text',
+  'get_multiple_sources',
+  'read_multiple_pages',
+  'extract_structured_information',
+  'compare_sources',
   'compose_email',
   'send_email',
   'send_slack_message',
@@ -322,6 +326,61 @@ const getSelectedTextStepSchema = z
   })
   .strict();
 
+const getMultipleSourcesStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('get_multiple_sources'),
+    inputs: z
+      .object({
+        urls: z.array(z.string().trim().min(1)).max(20).default([]),
+        includeActiveTab: z.boolean().default(true),
+        includeSelectedTabs: z.boolean().default(true),
+      })
+      .strict(),
+  })
+  .strict();
+
+const readMultiplePagesStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('read_multiple_pages'),
+    inputs: z
+      .object({
+        maxCharsPerSource: z.number().int().min(500).max(25000).default(10000),
+        concurrency: z.number().int().min(1).max(5).default(3),
+        timeoutMs: z.number().int().min(1000).max(30000).default(10000),
+      })
+      .strict(),
+  })
+  .strict();
+
+const extractStructuredInfoStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('extract_structured_information'),
+    inputs: z
+      .object({
+        criteria: z.array(z.string().trim().min(1)).max(20).default([]),
+        objective: z.string().trim().min(1),
+      })
+      .strict(),
+  })
+  .strict();
+
+const compareSourcesStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('compare_sources'),
+    inputs: z
+      .object({
+        criteria: z.array(z.string().trim().min(1)).max(20).default([]),
+        objective: z.string().trim().min(1),
+        recommend: z.boolean().default(false),
+      })
+      .strict(),
+  })
+  .strict();
+
 const clickElementStepSchema = z
   .object({
     ...baseStepFields,
@@ -452,6 +511,10 @@ export const actionStepZodSchema = z.discriminatedUnion('action', [
   filterPageStepSchema,
   getPageMetadataStepSchema,
   getSelectedTextStepSchema,
+  getMultipleSourcesStepSchema,
+  readMultiplePagesStepSchema,
+  extractStructuredInfoStepSchema,
+  compareSourcesStepSchema,
   composeEmailStepSchema,
   sendEmailStepSchema,
   sendSlackStepSchema,

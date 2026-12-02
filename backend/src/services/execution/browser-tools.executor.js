@@ -1,4 +1,6 @@
 import { isSupportedWebUrl } from '../browser/browser-context.schema.js';
+import { collectMultipleSources, readMultiplePages } from './multi-source-extractor.service.js';
+import { compareExtractedSources, extractStructuredForSources } from './comparison-engine.service.js';
 
 export const READ_ONLY_BROWSER_TOOL_IDS = Object.freeze([
   'browser.get_active_tab',
@@ -6,6 +8,10 @@ export const READ_ONLY_BROWSER_TOOL_IDS = Object.freeze([
   'browser.extract_content',
   'browser.get_page_metadata',
   'browser.get_selected_text',
+  'browser.get_multiple_sources',
+  'browser.read_multiple_pages',
+  'browser.extract_structured_information',
+  'browser.compare_sources',
 ]);
 
 const READ_ONLY_BROWSER_TOOL_SET = new Set(READ_ONLY_BROWSER_TOOL_IDS);
@@ -115,9 +121,9 @@ function executeReadPage({ node, browserContext, resolvedInputs }) {
 
     throw createToolExecutionError(
       extErr ||
-        (isPermissionRequired
-          ? 'Page content could not be read because site access permission has not been granted.'
-          : 'No extractable visible text content is available from the active webpage.'),
+      (isPermissionRequired
+        ? 'Page content could not be read because site access permission has not been granted.'
+        : 'No extractable visible text content is available from the active webpage.'),
       isPermissionRequired ? 'BROWSER_PERMISSION_REQUIRED' : 'PAGE_CONTENT_UNAVAILABLE'
     );
   }
@@ -201,9 +207,56 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
   'browser.extract_content': executeExtractContent,
   'browser.get_page_metadata': executeGetPageMetadata,
   'browser.get_selected_text': executeGetSelectedText,
+  'browser.get_multiple_sources': ({ node, browserContext, command }) =>
+    collectMultipleSources({ node, browserContext, command }),
+  'browser.read_multiple_pages': async ({ node, resolvedInputs, options }) => {
+    const sources = validateUpstreamRefOutput(node, resolvedInputs);
+    return readMultiplePages(
+      {
+        sources: Array.isArray(sources) ? sources : sources?.sources || [],
+        maxCharsPerSource: node.inputs?.maxCharsPerSource || 10000,
+        concurrency: node.inputs?.concurrency || 3,
+        timeoutMs: node.inputs?.timeoutMs || 10000,
+      },
+      options
+    );
+  },
+  'browser.extract_structured_information': async ({ node, resolvedInputs, command, options }) => {
+    const pages = validateUpstreamRefOutput(node, resolvedInputs);
+    return extractStructuredForSources(
+      {
+        pages: Array.isArray(pages) ? pages : pages?.pages || [],
+        criteria: node.inputs?.criteria || [],
+        objective: node.inputs?.objective || 'Extract structured attributes',
+        command,
+      },
+      options
+    );
+  },
+  'browser.compare_sources': async ({ node, resolvedInputs, options }) => {
+    const upstream = validateUpstreamRefOutput(node, resolvedInputs);
+    const structuredSources = Array.isArray(upstream) ? upstream : upstream?.structuredSources || [];
+    const failedSources = upstream?.failedSources || [];
+    return compareExtractedSources(
+      {
+        structuredSources,
+        failedSources,
+        criteria: node.inputs?.criteria || upstream?.criteria || [],
+        objective: node.inputs?.objective || 'Compare sources',
+        recommend: Boolean(node.inputs?.recommend),
+      },
+      options
+    );
+  },
 });
 
-export function executeReadOnlyBrowserNode({ node, browserContext, resolvedInputs = {} }) {
+export function executeReadOnlyBrowserNode({
+  node,
+  browserContext,
+  resolvedInputs = {},
+  command = '',
+  options = {},
+}) {
   if (!isReadOnlyBrowserTool(node?.toolId)) {
     throw createToolExecutionError(
       `Tool "${node?.toolId || 'unknown'}" is not an allowlisted read-only browser tool.`,
@@ -212,6 +265,6 @@ export function executeReadOnlyBrowserNode({ node, browserContext, resolvedInput
   }
 
   const executor = READ_ONLY_BROWSER_EXECUTORS[node.toolId];
-  return executor({ node, browserContext, resolvedInputs });
+  return executor({ node, browserContext, resolvedInputs, command, options });
 }
 

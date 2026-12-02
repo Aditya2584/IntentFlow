@@ -73,7 +73,10 @@ export function analyzeAmbiguity({ command, intent, semanticResult, browserConte
   const sourceReqs = intent.source_requirements;
   const hasActiveTab = Boolean(browserContext?.activeTab);
   const selectedTabCount = browserContext?.selectedTabs?.length || 0;
-  const hasExplicitUrls = Boolean(intent.browser_plan_hints?.target_urls?.length);
+  const hasExplicitUrls =
+    Boolean(intent.browser_plan_hints?.target_urls?.length) ||
+    Boolean(browserContext?.explicitUrls?.length) ||
+    Boolean(browserContext?.sources?.length);
   const hasSearchQueries = Boolean(intent.browser_plan_hints?.search_queries?.length);
 
   if (sourceReqs?.requires_selected_tabs && selectedTabCount === 0 && !hasActiveTab && !hasExplicitUrls && !hasSearchQueries) {

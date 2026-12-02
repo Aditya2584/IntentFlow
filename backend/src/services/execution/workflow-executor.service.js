@@ -399,7 +399,13 @@ export async function executeReadOnlyBrowserWorkflow(
     let workflowFailure = null;
 
     for (const node of orderedNodes) {
-      const deps = Array.isArray(node.dependsOn) ? node.dependsOn : [];
+      const edgeDeps = Array.isArray(workflow.edges)
+        ? workflow.edges.filter((e) => e.toNodeId === node.nodeId).map((e) => e.fromNodeId)
+        : [];
+      const refDep = node?.inputs?.inputRef?.sourceNodeId ? [node.inputs.inputRef.sourceNodeId] : [];
+      const deps = Array.from(
+        new Set([...(Array.isArray(node.dependsOn) ? node.dependsOn : []), ...edgeDeps, ...refDep])
+      );
       const blockedBy = deps.find((d) => failedNodeIds.has(d));
 
       if (blockedBy) {
@@ -425,10 +431,12 @@ export async function executeReadOnlyBrowserWorkflow(
       const nodeStart = new Date();
       try {
         const resolvedInputs = resolveNodeInputs(node, nodeOutputs);
-        const output = executeReadOnlyBrowserNode({
+        const output = await executeReadOnlyBrowserNode({
           node,
           browserContext,
           resolvedInputs,
+          command,
+          options,
         });
         const nodeEnd = new Date();
         nodeOutputs.set(node.nodeId, output);
@@ -516,13 +524,86 @@ export async function executeReadOnlyBrowserWorkflow(
       };
     }
 
-    const pageData = collectPageEvidence(nodeResults, browserContext);
+    const compareNodeRes = nodeResults.find((r) => r.status === 'COMPLETED' && r.toolId === 'browser.compare_sources');
+    const structuredNodeRes = nodeResults.find(
+      (r) => r.status === 'COMPLETED' && r.toolId === 'browser.extract_structured_information'
+    );
+    const multiReadRes = nodeResults.find((r) => r.status === 'COMPLETED' && r.toolId === 'browser.read_multiple_pages');
+
     let finalResponse = null;
     try {
-      finalResponse = await synthesizeBrowserWorkflowAnswer(
-        { command, pageData },
-        { client: options.client, synthesizer: options.synthesizer }
-      );
+      if (compareNodeRes?.output) {
+        const cmp = compareNodeRes.output;
+        const pages = multiReadRes?.output?.pages || [];
+        finalResponse = {
+          answer: cmp.answer,
+          sourceUrl: cmp.sourceUrls?.[0] || pages.find((p) => p.extractionStatus === 'extracted')?.url || null,
+          sourceUrls: cmp.sourceUrls || [],
+          sources: pages.map((p) => ({
+            sourceId: p.sourceId,
+            url: p.url,
+            finalUrl: p.finalUrl || p.url,
+            title: p.title,
+            domain: p.domain,
+            extractionStatus: p.extractionStatus,
+            error: p.error || null,
+          })),
+          comparisonTable: cmp.table || null,
+          differences: cmp.differences || [],
+          conflicts: cmp.conflicts || [],
+          missingInformation: cmp.missingInformation || [],
+          recommendation: cmp.recommendation || null,
+          foundRequestedInfo: true,
+          missingDetails:
+            cmp.missingInformation?.length > 0 ? cmp.missingInformation.join(' ') : null,
+          selectedVariant: null,
+          availableOptions: [],
+          evidenceSnippets: [],
+          groundedInExecution: true,
+          generatedAt: new Date().toISOString(),
+        };
+      } else if (structuredNodeRes?.output && multiReadRes?.output) {
+        const extOut = structuredNodeRes.output;
+        const pages = multiReadRes.output.pages || [];
+        const summaries = (extOut.structuredSources || [])
+          .map((s) => `${s.subjectName}: ${s.summary}`)
+          .filter(Boolean);
+        finalResponse = {
+          answer:
+            summaries.join(' ') ||
+            `Extracted structured information from ${extOut.sourceUrls?.length || 0} source(s).`,
+          sourceUrl: extOut.sourceUrls?.[0] || null,
+          sourceUrls: extOut.sourceUrls || [],
+          sources: pages.map((p) => ({
+            sourceId: p.sourceId,
+            url: p.url,
+            finalUrl: p.finalUrl || p.url,
+            title: p.title,
+            domain: p.domain,
+            extractionStatus: p.extractionStatus,
+            error: p.error || null,
+          })),
+          structuredSources: extOut.structuredSources || [],
+          comparisonTable: null,
+          differences: [],
+          conflicts: [],
+          missingInformation: [],
+          recommendation: null,
+          foundRequestedInfo: (extOut.structuredSources || []).length > 0,
+          missingDetails: null,
+          selectedVariant: null,
+          availableOptions: [],
+          evidenceSnippets: [],
+          groundedInExecution: true,
+          generatedAt: new Date().toISOString(),
+        };
+      } else {
+        const pageData = collectPageEvidence(nodeResults, browserContext);
+        finalResponse = await synthesizeBrowserWorkflowAnswer(
+          { command, pageData },
+          { client: options.client, synthesizer: options.synthesizer }
+        );
+      }
     } catch (synthError) {
       const completedAt = new Date();
       const durationMs = completedAt.getTime() - startedAt.getTime();
