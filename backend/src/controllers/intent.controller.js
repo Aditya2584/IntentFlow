@@ -11,7 +11,8 @@ function createValidationError(message) {
 /**
  * POST /api/intent
  * Validate a natural-language command, extract structured intent via Gemini,
- * validate with Zod and semantic rules, and detect ambiguities or unsupported requirements.
+ * validate with Zod and semantic rules, detect ambiguities, plan actions,
+ * assess risk, and evaluate permissions and approval requirements.
  */
 export async function receiveIntent(req, res, next) {
   try {
@@ -39,7 +40,7 @@ export async function receiveIntent(req, res, next) {
       throw createValidationError(`Field "command" must not exceed ${MAX_COMMAND_LENGTH} characters.`);
     }
 
-    const analysis = await processIntentCommand(trimmedCommand);
+    const analysis = await processIntentCommand(trimmedCommand, req.principal);
     const receivedAt = new Date().toISOString();
 
     if (analysis.outcome === 'clarification_required') {
@@ -71,9 +72,33 @@ export async function receiveIntent(req, res, next) {
       });
     }
 
+    if (analysis.outcome === 'denied') {
+      return res.status(403).json({
+        status: 'denied',
+        message: 'Permission denied for one or more planned actions.',
+        data: {
+          command: trimmedCommand,
+          extractedIntent: analysis.resolvedIntent,
+          validation: {
+            schemaValid: true,
+            semanticValid: true,
+          },
+          actionPlan: analysis.actionPlan,
+          riskAssessment: analysis.riskAssessment,
+          authorization: analysis.authorization,
+          eligibleForExecution: false,
+          receivedAt,
+        },
+      });
+    }
+
+    const isPendingApproval = analysis.approval.approvalStatus === 'PENDING';
+
     return res.status(200).json({
-      status: 'success',
-      message: 'Intent extracted, validated, planned, and risk-assessed successfully',
+      status: isPendingApproval ? 'approval_required' : 'success',
+      message: isPendingApproval
+        ? 'Approval is required before this workflow can proceed'
+        : 'Intent extracted, validated, planned, risk-assessed, and authorised',
       data: {
         command: trimmedCommand,
         extractedIntent: analysis.resolvedIntent,
@@ -83,6 +108,9 @@ export async function receiveIntent(req, res, next) {
         },
         actionPlan: analysis.actionPlan,
         riskAssessment: analysis.riskAssessment,
+        authorization: analysis.authorization,
+        approval: analysis.approval,
+        eligibleForExecution: analysis.eligibleForExecution,
         receivedAt,
       },
     });

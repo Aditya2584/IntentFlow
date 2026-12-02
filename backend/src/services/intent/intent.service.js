@@ -7,6 +7,8 @@ import { validateSemantics } from './semantic.validator.js';
 import { analyzeAmbiguity } from './ambiguity.service.js';
 import { planActions } from '../planner/action-planner.service.js';
 import { assessWorkflowRisk } from '../risk/risk-assessment.service.js';
+import { authorizeActionPlan } from '../authorization/permission.service.js';
+import { evaluateApprovalRequirements } from '../approval/approval.service.js';
 
 const BLOCKED_FINISH_REASONS = new Set([
   FinishReason.SAFETY,
@@ -171,10 +173,11 @@ export async function extractIntent(command) {
 }
 
 /**
- * Full intent understanding, planning & risk assessment pipeline:
- * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection -> Action planning -> Risk assessment.
+ * Full intent understanding, planning, risk, permission & approval pipeline:
+ * Gemini extraction -> Zod structural validation -> Semantic validation -> Ambiguity detection
+ * -> Action planning -> Risk assessment -> Permission evaluation -> Approval evaluation.
  */
-export async function processIntentCommand(command) {
+export async function processIntentCommand(command, principal, options = {}) {
   const rawIntent = await extractIntent(command);
 
   const zodResult = validateIntentStructure(rawIntent);
@@ -210,9 +213,49 @@ export async function processIntentCommand(command) {
   const actionPlan = planActions(analysis.resolvedIntent);
   const riskAssessment = assessWorkflowRisk(actionPlan);
 
+  const authorization = await authorizeActionPlan(
+    { principal, actionPlan, riskAssessment },
+    options
+  );
+
+  if (!authorization.authorized) {
+    return {
+      ...analysis,
+      outcome: 'denied',
+      actionPlan,
+      riskAssessment,
+      authorization,
+      approval: null,
+      eligibleForExecution: false,
+    };
+  }
+
+  const approval = await evaluateApprovalRequirements(
+    {
+      principal,
+      actionPlan,
+      riskAssessment,
+      permissionResult: authorization,
+    },
+    options
+  );
+
+  const eligibleForExecution =
+    approval.approvalStatus === 'NOT_REQUIRED' && !approval.hasUnconfiguredExternalDelivery;
+
   return {
     ...analysis,
     actionPlan,
     riskAssessment,
+    authorization,
+    approval: {
+      approvalRequired: approval.approvalRequired,
+      approvalStatus: approval.approvalStatus,
+      approvalRequests: approval.approvalRequests,
+      requiredApproverRole: approval.requiredApproverRole,
+      reasons: approval.reasons,
+      policyVersion: approval.policyVersion,
+    },
+    eligibleForExecution,
   };
 }
