@@ -615,7 +615,7 @@ function planBrowserSteps(intent, browserContext, startIndex) {
   }
 
   // 2. Autonomous new tab / public web search branch
-  if (sr.requires_web_search || sr.requires_new_tab || (hints.target_urls?.length > 0 && !sr.requires_existing_tab)) {
+  if (sr.requires_web_search || sr.requires_new_tab || (additionalExplicitUrls.length > 0 && !sr.requires_existing_tab)) {
     let navProducerId = null;
 
     if (sr.requires_web_search || (hints.search_queries?.length > 0)) {
@@ -632,7 +632,7 @@ function planBrowserSteps(intent, browserContext, startIndex) {
       navProducerId = searchStep.stepId;
     }
 
-    const explicitUrl = hints.target_urls?.[0] || null;
+    const explicitUrl = additionalExplicitUrls[0] || null;
     if (sr.requires_new_tab || explicitUrl || navProducerId) {
       const openTabStep = buildStep(
         idx++,

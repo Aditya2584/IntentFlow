@@ -13,6 +13,7 @@ import { evaluateApprovalRequirements } from '../approval/approval.service.js';
 import { buildWorkflow } from '../workflow/workflow-builder.service.js';
 import {
   canAutoExecuteReadOnlyBrowserWorkflow,
+  canAutoExecuteWorkflow,
   executeReadOnlyBrowserWorkflow,
 } from '../execution/workflow-executor.service.js';
 import { buildResearchContext } from '../execution/research-context.service.js';
@@ -397,11 +398,12 @@ export async function processIntentCommand(command, principal, options = {}) {
     approval.approvalStatus === 'NOT_REQUIRED' &&
     !approval.hasUnconfiguredExternalDelivery;
 
-  const browserExecCheck = canAutoExecuteReadOnlyBrowserWorkflow({
-    workflow,
-    authorization,
-    approval,
-  });
+  const allowBackend = Boolean(
+    options.executeBackendWorkflows || typeof options.dataProvider === 'function'
+  );
+  const browserExecCheck = allowBackend
+    ? canAutoExecuteWorkflow({ workflow, authorization, approval, allowBackend: true })
+    : canAutoExecuteReadOnlyBrowserWorkflow({ workflow, authorization, approval });
 
   let execution = {
     executed: false,

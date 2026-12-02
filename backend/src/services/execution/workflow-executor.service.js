@@ -4,6 +4,7 @@ import WorkflowExecution from '../../models/WorkflowExecution.js';
 import { resolveToolById } from '../workflow/tool-registry.js';
 import { recordAuditEvent } from '../audit/audit.service.js';
 import { executeReadOnlyBrowserNode, isReadOnlyBrowserTool } from './browser-tools.executor.js';
+import { executeReadOnlyBackendNode, isReadOnlyBackendTool } from './backend-tools.executor.js';
 import { synthesizeBrowserWorkflowAnswer } from './response-synthesizer.service.js';
 import { createWorkflowTabTracker } from './tab-manager.service.js';
 import { buildResearchContext } from './research-context.service.js';
@@ -56,11 +57,15 @@ function buildExecutionKey({ workflow, principal, browserContext }) {
   return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 24);
 }
 
+const BROWSER_COMPATIBLE_REDUCER_TOOLS = new Set(['data.compare', 'data.correlate']);
+
 /**
  * Strict eligibility check: only READY, authorized, non-blocked, non-pending-approval
- * workflows whose EVERY node is an allowlisted read-only browser tool may auto-execute.
+ * workflows whose EVERY node is an allowlisted read-only tool may auto-execute.
+ * Pure in-memory comparison/correlation reducers (`data.compare`, `data.correlate`)
+ * are also permitted alongside read-only browser nodes.
  */
-export function canAutoExecuteReadOnlyBrowserWorkflow({ workflow, authorization, approval }) {
+export function canAutoExecuteWorkflow({ workflow, authorization, approval, allowBackend = false }) {
   if (!workflow || workflow.workflowStatus !== 'READY') {
     return { eligible: false, reason: 'Workflow is not in READY state.' };
   }
@@ -86,26 +91,38 @@ export function canAutoExecuteReadOnlyBrowserWorkflow({ workflow, authorization,
     return { eligible: false, reason: 'Workflow has no executable nodes.' };
   }
 
+  const hasBrowserNode = nodes.some((n) => {
+    const t = resolveToolById(n.toolId);
+    return t?.category === 'BROWSER' && isReadOnlyBrowserTool(n.toolId);
+  });
+
   for (const node of nodes) {
     const tool = resolveToolById(node.toolId);
     if (!tool) {
       return { eligible: false, reason: `Tool ${node.toolId} is not registered.` };
     }
-    if (tool.category !== 'BROWSER' || tool.sideEffectType === 'CONSEQUENTIAL') {
+    if (tool.sideEffectType === 'CONSEQUENTIAL') {
       return {
         eligible: false,
-        reason: `Tool ${node.toolId} is not eligible for autonomous browser execution.`,
+        reason: `Tool ${node.toolId} has consequential side effects and cannot auto-execute.`,
       };
     }
-    if (!isReadOnlyBrowserTool(node.toolId)) {
+    const isBrowser = tool.category === 'BROWSER' && isReadOnlyBrowserTool(node.toolId);
+    const isBrowserReducer = hasBrowserNode && BROWSER_COMPATIBLE_REDUCER_TOOLS.has(node.toolId);
+    const isBackend = allowBackend && isReadOnlyBackendTool(node.toolId);
+    if (!isBrowser && !isBrowserReducer && !isBackend) {
       return {
         eligible: false,
-        reason: `Tool ${node.toolId} is not enabled for autonomous browser execution.`,
+        reason: `Tool ${node.toolId} is not eligible for autonomous execution.`,
       };
     }
   }
 
   return { eligible: true, reason: null };
+}
+
+export function canAutoExecuteReadOnlyBrowserWorkflow({ workflow, authorization, approval }) {
+  return canAutoExecuteWorkflow({ workflow, authorization, approval, allowBackend: false });
 }
 
 const REQUIRED_OUTPUT_KEYS = Object.freeze({
@@ -121,8 +138,17 @@ const REQUIRED_OUTPUT_KEYS = Object.freeze({
   'browser.search_web': ['results', 'urls', 'query'],
   'browser.open_url': ['tabs', 'sources', 'sourceUrls', 'urls'],
   'browser.open_tab': ['tabId', 'url', 'title'],
+  'browser.navigate': ['url', 'finalUrl', 'status'],
   'browser.get_tabs': ['tabs', 'count'],
   'browser.close_tab': ['closedTabs', 'count'],
+  'data.fetch': ['entity', 'records', 'count'],
+  'data.sort': ['records', 'count'],
+  'data.group': ['groups', 'count'],
+  'data.aggregate': ['aggregates', 'count'],
+  'data.compare': ['comparisonTable', 'summary', 'sourceCount'],
+  'data.correlate': ['findings', 'summary', 'sourceCount'],
+  'report.generate': ['artifact'],
+  'report.format': ['artifact'],
 });
 
 function isTransientNodeError(error) {
@@ -478,7 +504,12 @@ export async function executeReadOnlyBrowserWorkflow(
 ) {
   const { executionStore = null, auditStore = null, deduplicateByExecutionKey = false } = options;
 
-  const eligibility = canAutoExecuteReadOnlyBrowserWorkflow({ workflow, authorization, approval });
+  const allowBackend = Boolean(
+    options.allowBackendTools ||
+      options.executeBackendWorkflows ||
+      typeof options.dataProvider === 'function'
+  );
+  const eligibility = canAutoExecuteWorkflow({ workflow, authorization, approval, allowBackend });
   if (!eligibility.eligible) {
     return {
       executed: false,
@@ -705,10 +736,14 @@ export async function executeReadOnlyBrowserWorkflow(
         let output;
         while (true) {
           try {
+            const defaultNodeExecFn = (params) =>
+              isReadOnlyBackendTool(params.node?.toolId)
+                ? executeReadOnlyBackendNode(params)
+                : executeReadOnlyBrowserNode(params);
             const nodeExecFn =
               typeof options.nodeExecutor === 'function'
                 ? options.nodeExecutor
-                : executeReadOnlyBrowserNode;
+                : defaultNodeExecFn;
             output = await Promise.race([
               Promise.resolve(
                 nodeExecFn({
@@ -741,6 +776,9 @@ export async function executeReadOnlyBrowserWorkflow(
         validateNodeOutputContract(node, output);
         const nodeEnd = new Date();
         nodeOutputs.set(node.nodeId, output);
+        const capturedTabId = output?.tabId || output?.tabs?.[0]?.tabId || null;
+        const capturedSelectedUrl =
+          output?.finalUrl || output?.url || output?.urls?.[0] || output?.extracted?.url || null;
         nodeResultsById.set(node.nodeId, {
           nodeId: node.nodeId,
           actionType: node.actionType || null,
@@ -748,6 +786,8 @@ export async function executeReadOnlyBrowserWorkflow(
           toolName: node.toolName,
           dependencyIds: deps,
           upstreamOutputRefs,
+          tabId: capturedTabId,
+          selectedUrl: capturedSelectedUrl,
           status: 'COMPLETED',
           nodeStatus: 'NODE_COMPLETED',
           validationStatus: 'VALIDATED',
@@ -976,6 +1016,14 @@ export async function executeReadOnlyBrowserWorkflow(
       'browser.read_multiple_pages',
       'browser.read_page',
       'browser.extract_content',
+      'data.compare',
+      'data.correlate',
+      'data.aggregate',
+      'data.group',
+      'data.sort',
+      'data.fetch',
+      'report.generate',
+      'report.format',
     ]);
     const hasUsableBranchOutput = nodeResults.some(
       (r) => r.status === 'COMPLETED' && RESPONSE_PRODUCING_TOOLS.has(r.toolId)
@@ -1128,6 +1176,139 @@ export async function executeReadOnlyBrowserWorkflow(
           groundedInExecution: true,
           generatedAt: new Date().toISOString(),
         };
+      } else if (
+        nodeResults.some(
+          (r) =>
+            r.status === 'COMPLETED' &&
+            (r.toolId === 'data.correlate' || r.toolId === 'data.compare')
+        )
+      ) {
+        const terminalCross = [...nodeResults]
+          .reverse()
+          .find(
+            (r) =>
+              r.status === 'COMPLETED' &&
+              (r.toolId === 'data.correlate' || r.toolId === 'data.compare')
+          );
+        const out = terminalCross.output;
+        const rows = Array.isArray(out.comparisonTable?.rows) ? out.comparisonTable.rows : [];
+        let crossSources = rows
+          .filter((row) => row?.url)
+          .map((row, idx) => ({
+            sourceId: `SRC-${idx + 1}`,
+            url: row.url,
+            finalUrl: row.url,
+            title: row.source || row.url,
+            domain: (() => {
+              try {
+                return new URL(row.url).hostname;
+              } catch {
+                return null;
+              }
+            })(),
+            extractionStatus: 'extracted',
+            error: null,
+          }));
+        if (crossSources.length === 0) {
+          const seenUrls = new Set();
+          crossSources = nodeResults
+            .filter(
+              (r) =>
+                r.status === 'COMPLETED' &&
+                (r.toolId === 'browser.extract_content' || r.toolId === 'browser.read_page') &&
+                r.output?.url
+            )
+            .filter((r) => {
+              const key = String(r.output.url).replace(/\/$/, '').toLowerCase();
+              if (seenUrls.has(key)) return false;
+              seenUrls.add(key);
+              return true;
+            })
+            .map((r, idx) => ({
+              sourceId: `SRC-${idx + 1}`,
+              url: r.output.url,
+              finalUrl: r.output.url,
+              title: r.output.title || r.output.url,
+              domain: (() => {
+                try {
+                  return new URL(r.output.url).hostname;
+                } catch {
+                  return null;
+                }
+              })(),
+              extractionStatus: 'extracted',
+              error: null,
+            }));
+        }
+        const crossUrls = crossSources.map((s) => s.url);
+        finalResponse = {
+          answer: out.summary || 'Cross-source workflow completed.',
+          sourceUrl: crossUrls[0] || null,
+          sourceUrls: crossUrls,
+          searchSummary,
+          workflowTabs,
+          sources: crossSources,
+          comparisonTable: out.comparisonTable || null,
+          differences: out.differences || [],
+          findings: out.findings || [],
+          conflicts: [],
+          missingInformation: [],
+          recommendation: null,
+          foundRequestedInfo: true,
+          missingDetails: null,
+          selectedVariant: null,
+          availableOptions: [],
+          evidenceSnippets: [],
+          groundedInExecution: true,
+          generatedAt: new Date().toISOString(),
+        };
+      } else if (
+        nodeResults.some(
+          (r) =>
+            r.status === 'COMPLETED' &&
+            (r.toolId.startsWith('data.') || r.toolId.startsWith('report.'))
+        ) &&
+        !nodeResults.some(
+          (r) =>
+            r.status === 'COMPLETED' &&
+            (r.toolId === 'browser.read_page' || r.toolId === 'browser.extract_content')
+        )
+      ) {
+        const terminalBackend = [...nodeResults]
+          .reverse()
+          .find(
+            (r) =>
+              r.status === 'COMPLETED' &&
+              (r.toolId.startsWith('data.') || r.toolId.startsWith('report.'))
+          );
+        const out = terminalBackend.output;
+        const count =
+          out.count ??
+          out.artifact?.recordCount ??
+          (Array.isArray(out.records) ? out.records.length : 0);
+        finalResponse = {
+          answer: out.artifact
+            ? `Generated ${out.artifact.format || 'json'} report (${out.artifact.recordCount ?? 0} record(s)).`
+            : `Executed ${terminalBackend.toolId} (${count} result(s)).`,
+          sourceUrl: null,
+          sourceUrls: [],
+          searchSummary,
+          workflowTabs,
+          sources: [],
+          backendData: out,
+          comparisonTable: null,
+          differences: [],
+          conflicts: [],
+          missingInformation: [],
+          recommendation: null,
+          foundRequestedInfo: true,
+          missingDetails: null,
+          selectedVariant: null,
+          availableOptions: [],
+          evidenceSnippets: [],
+          groundedInExecution: true,
+          generatedAt: new Date().toISOString(),
+        };
       } else {
         const pageData = collectPageEvidence(nodeResults, browserContext);
         finalResponse = await synthesizeBrowserWorkflowAnswer(
@@ -1240,11 +1421,16 @@ export async function executeReadOnlyBrowserWorkflow(
       };
     }
 
+    const crossCompareRes = nodeResults.find(
+      (r) => r.status === 'COMPLETED' && (r.toolId === 'data.compare' || r.toolId === 'data.correlate')
+    );
     const expectedCount = researchContext?.expectedCount || null;
     const verifiedCount =
       compareNodeRes?.output?.comparisonValidation?.foundCount ??
+      crossCompareRes?.output?.sourceCount ??
       structuredNodeRes?.output?.structuredSources?.length ??
-      null;
+      multiReadRes?.output?.succeededCount ??
+      (finalResponse?.sourceUrl ? 1 : 0);
     const countShortfall = Boolean(
       expectedCount && typeof verifiedCount === 'number' && verifiedCount < expectedCount
     );
@@ -1259,12 +1445,26 @@ export async function executeReadOnlyBrowserWorkflow(
       (structuredNodeRes?.output?.rejectedSources?.length || 0) > 0 ||
       Boolean(searchSummary?.officialDocsUnavailable);
 
+    const objectiveValidation = {
+      passed: !hasPartialEvidence,
+      status: hasPartialEvidence ? 'PARTIAL' : 'PASSED',
+      verifiedSourceCount: verifiedCount,
+      expectedCount,
+      reason: countShortfall
+        ? `Verified ${verifiedCount} of ${expectedCount} requested sources.`
+        : missingRequestedInfo
+          ? 'Extracted sources did not fully satisfy the requested objective.'
+          : null,
+    };
+
     const finalExecutionStatus = hasPartialEvidence ? 'PARTIAL' : 'COMPLETED';
     const goalStatus = hasPartialEvidence ? 'PARTIALLY_COMPLETED' : 'GOAL_COMPLETED';
     const validationStatus = hasPartialEvidence ? 'PARTIAL' : 'VALIDATED';
     if (finalResponse) {
       finalResponse.validationStatus = validationStatus;
       finalResponse.goalStatus = goalStatus;
+      finalResponse.verifiedSourceCount = verifiedCount;
+      finalResponse.objectiveValidation = objectiveValidation;
       finalResponse.researchObjective = researchContext.objective;
     }
 
@@ -1309,6 +1509,7 @@ export async function executeReadOnlyBrowserWorkflow(
       executionStatus: finalExecutionStatus,
       goalStatus,
       validationStatus,
+      objectiveValidation,
       executionId,
       workflowId: workflow.workflowId,
       workflowVersion: workflow.workflowVersion,
@@ -1325,4 +1526,11 @@ export async function executeReadOnlyBrowserWorkflow(
     inFlightExecutionKeys.delete(executionKey);
     activeExecutionControllers.delete(executionId);
   }
+}
+
+export async function executeWorkflow(input, options = {}) {
+  return executeReadOnlyBrowserWorkflow(input, {
+    allowBackendTools: true,
+    ...options,
+  });
 }

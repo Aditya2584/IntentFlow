@@ -17,6 +17,7 @@ export const READ_ONLY_BROWSER_TOOL_IDS = Object.freeze([
   'browser.search_web',
   'browser.open_url',
   'browser.open_tab',
+  'browser.navigate',
   'browser.get_tabs',
   'browser.close_tab',
 ]);
@@ -193,9 +194,79 @@ function executeReadPage({ node, browserContext, resolvedInputs }) {
   };
 }
 
-function executeExtractContent({ node, browserContext, resolvedInputs }) {
+function resolveTabRecordFromUpstream(upstream, options) {
+  if (!upstream) return null;
+  if (typeof upstream === 'object' && (upstream.finalUrl || upstream.url)) {
+    return upstream;
+  }
+  const tabId = typeof upstream === 'string' ? upstream : upstream?.tabId;
+  if (!tabId || !options?.tabTracker) return null;
+  const tabs = options.tabTracker.getTabsSnapshot();
+  return tabs.find((t) => t.tabId === tabId) || null;
+}
+
+async function executeExtractContent({ node, browserContext, resolvedInputs, options }) {
+  const upstream = resolvedInputs?.inputRef;
+  const resolvedTab = resolveTabRecordFromUpstream(upstream, options);
+  const upstreamUrl = resolvedTab?.finalUrl || resolvedTab?.url || null;
+  const activeUrl = browserContext?.activeTab?.url || null;
+  const refSourceId = String(node?.inputs?.inputRef?.sourceNodeId || '');
+  const isFromNewTabNode = refSourceId.includes('navigate') || refSourceId.includes('open_tab');
+
+  if (isFromNewTabNode && (!upstreamUrl || !isSupportedWebUrl(upstreamUrl) || upstreamUrl === activeUrl)) {
+    throw createToolExecutionError(
+      'Target extraction failed because no valid navigated tab URL distinct from the active page was available.',
+      'TARGET_TAB_EXTRACTION_FAILED'
+    );
+  }
+
+  if (upstreamUrl && isSupportedWebUrl(upstreamUrl) && upstreamUrl !== activeUrl) {
+    const readRes = await readMultiplePages(
+      {
+        sources: [
+          {
+            sourceId: `SRC-${node.nodeId}`,
+            sourceKind: 'workflow_tab',
+            tabId: resolvedTab?.tabId || upstream?.tabId || null,
+            url: upstreamUrl,
+            title: resolvedTab?.title || upstream?.title || upstreamUrl,
+            domain: (() => {
+              try {
+                return new URL(upstreamUrl).hostname;
+              } catch {
+                return null;
+              }
+            })(),
+            extractedContent: resolvedTab?.extractedContent || upstream?.extractedContent || null,
+          },
+        ],
+      },
+      options
+    );
+    const page = readRes.pages?.[0];
+    const resolvedTitle = page?.title || resolvedTab?.title || upstreamUrl;
+    const resolvedUrl = page?.finalUrl || page?.url || upstreamUrl;
+    const resolvedContent = page?.extractedContent || '';
+    return {
+      content: resolvedContent,
+      url: resolvedUrl,
+      title: resolvedTitle,
+      extracted: {
+        extractionGoal: node.inputs?.extractionGoal || 'Extract visible page information',
+        url: resolvedUrl,
+        title: resolvedTitle,
+        content: resolvedContent,
+        headings: page?.headings || [],
+        structuredData: page?.structuredData || null,
+      },
+    };
+  }
+
   const pageOutput = executeReadPage({ node, browserContext, resolvedInputs });
   return {
+    content: pageOutput.content,
+    url: pageOutput.url,
+    title: pageOutput.title,
     extracted: {
       extractionGoal: node.inputs?.extractionGoal || 'Extract visible page information',
       url: pageOutput.url,
@@ -239,6 +310,54 @@ function executeGetSelectedText({ node, browserContext, resolvedInputs }) {
   };
 }
 
+function normalizeUrlKeyForCompare(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    parsed.hash = '';
+    if (parsed.pathname !== '/' && parsed.pathname.endsWith('/')) {
+      parsed.pathname = parsed.pathname.slice(0, -1);
+    }
+    return parsed.href;
+  } catch {
+    return String(rawUrl || '').trim();
+  }
+}
+
+function selectDistinctTargetUrl({ inputUrl = null, upstreamRef = null, activeTabUrl = null }) {
+  const activeKey = activeTabUrl ? normalizeUrlKeyForCompare(activeTabUrl) : null;
+  const candidates = [];
+  if (typeof inputUrl === 'string' && inputUrl.trim()) {
+    candidates.push(inputUrl.trim());
+  }
+  if (Array.isArray(upstreamRef)) {
+    for (const item of upstreamRef) {
+      if (typeof item === 'string') candidates.push(item.trim());
+      else if (item?.url) candidates.push(String(item.url).trim());
+    }
+  } else if (upstreamRef && typeof upstreamRef === 'object') {
+    if (typeof upstreamRef.url === 'string') candidates.push(upstreamRef.url.trim());
+    if (Array.isArray(upstreamRef.urls)) {
+      for (const u of upstreamRef.urls) {
+        if (typeof u === 'string') candidates.push(u.trim());
+      }
+    }
+    if (Array.isArray(upstreamRef.results)) {
+      for (const r of upstreamRef.results) {
+        if (typeof r?.url === 'string') candidates.push(r.url.trim());
+      }
+    }
+  } else if (typeof upstreamRef === 'string') {
+    candidates.push(upstreamRef.trim());
+  }
+
+  for (const candidate of candidates) {
+    if (!isSupportedWebUrl(candidate)) continue;
+    if (activeKey && normalizeUrlKeyForCompare(candidate) === activeKey) continue;
+    return candidate;
+  }
+  return null;
+}
+
 export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
   'browser.get_active_tab': executeGetActiveTab,
   'browser.read_page': executeReadPage,
@@ -274,7 +393,36 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
   },
   'browser.compare_sources': async ({ node, resolvedInputs, options }) => {
     const upstream = validateUpstreamRefOutput(node, resolvedInputs);
-    const structuredSources = flattenUpstreamList(upstream, 'structuredSources');
+    let structuredSources = flattenUpstreamList(upstream, 'structuredSources').filter(
+      (item) => item && typeof item === 'object' && (item.subjectName || item.attributes)
+    );
+    if (structuredSources.length === 0) {
+      const upstreamArr = Array.isArray(upstream) ? upstream : [upstream];
+      structuredSources = upstreamArr
+        .map((entry, idx) => {
+          const ext = entry?.extracted || entry;
+          if (!ext || typeof ext !== 'object' || (!ext.url && !ext.content && !ext.title)) return null;
+          const domain = (() => {
+            try {
+              return ext.url ? new URL(ext.url).hostname : null;
+            } catch {
+              return null;
+            }
+          })();
+          return {
+            sourceId: `SRC-${idx + 1}`,
+            sourceUrl: ext.url || null,
+            sourceTitle: ext.title || domain || `Source ${idx + 1}`,
+            domain,
+            subjectName: ext.title || domain || `Source ${idx + 1}`,
+            attributes: ext.structuredData?.price
+              ? [{ criterion: 'Price', value: String(ext.structuredData.price), status: 'found' }]
+              : [],
+            summary: String(ext.content || '').slice(0, 400),
+          };
+        })
+        .filter(Boolean);
+    }
     const failedSources = Array.isArray(upstream)
       ? upstream.flatMap((u) => (Array.isArray(u?.failedSources) ? u.failedSources : []))
       : upstream?.failedSources || [];
@@ -294,10 +442,20 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
       options
     );
   },
-  'browser.search_web': async ({ node, options }) => {
+  'browser.search_web': async ({ node, resolvedInputs, options }) => {
+    let query = node.inputs?.query || '';
+    if (!query && resolvedInputs?.inputRef) {
+      const refVal = resolvedInputs.inputRef;
+      if (Array.isArray(refVal) && refVal.length > 0) {
+        const first = refVal[0];
+        query = String(first?.productName || first?.name || first?.title || first?.transactionId || first?.orderId || '').trim();
+      } else if (typeof refVal === 'string') {
+        query = refVal.trim();
+      }
+    }
     return performWebSearch(
       {
-        query: node.inputs?.query || '',
+        query,
         maxResults: node.inputs?.maxResults || 3,
         preferOfficialDocs: Boolean(node.inputs?.preferOfficialDocs),
         needsFreshInfo: Boolean(node.inputs?.needsFreshInfo),
@@ -313,11 +471,16 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
         originalActiveTab: browserContext?.activeTab || null,
       });
 
-    const upstreamUrls = Array.isArray(resolvedInputs?.inputRef)
-      ? resolvedInputs.inputRef
-      : Array.isArray(resolvedInputs?.inputRef?.urls)
-        ? resolvedInputs.inputRef.urls
-        : [];
+    const extractUrlCandidate = (x) =>
+      typeof x === 'string' ? x : x?.url || x?.productUrl || x?.website || null;
+    const rawUpstream = resolvedInputs?.inputRef ?? resolvedInputs?.inputDataRef;
+    const upstreamUrls = Array.isArray(rawUpstream)
+      ? rawUpstream.map(extractUrlCandidate).filter(Boolean)
+      : Array.isArray(rawUpstream?.urls)
+        ? rawUpstream.urls
+        : Array.isArray(rawUpstream?.records)
+          ? rawUpstream.records.map(extractUrlCandidate).filter(Boolean)
+          : [];
     const directUrls = node.inputs?.url ? [node.inputs.url] : [];
     const candidateUrls = Array.from(new Set([...directUrls, ...upstreamUrls])).filter((u) =>
       isSupportedWebUrl(u)
@@ -383,22 +546,90 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
       urls: candidateUrls,
     };
   },
-  'browser.open_tab': async ({ node, browserContext, options }) => {
+  'browser.open_tab': async ({ node, browserContext, resolvedInputs, options }) => {
+    if (browserContext?.grantedPermissions && browserContext.grantedPermissions.allowNewTabs === false) {
+      throw createToolExecutionError(
+        'Browser permissions do not permit opening new tabs.',
+        'NEW_TAB_PERMISSION_DENIED'
+      );
+    }
+
     const tracker =
       options?.tabTracker ||
       createWorkflowTabTracker({
         maxTabs: 5,
         originalActiveTab: browserContext?.activeTab || null,
       });
-    const url = node.inputs?.url;
+
+    const url = selectDistinctTargetUrl({
+      inputUrl: node.inputs?.url,
+      upstreamRef: resolvedInputs?.inputRef,
+      activeTabUrl: browserContext?.activeTab?.url || null,
+    });
     if (!url || !isSupportedWebUrl(url)) {
-      throw createToolExecutionError('open_tab requires a valid http:// or https:// URL.', 'INVALID_URL');
+      throw createToolExecutionError(
+        'No suitable target URL distinct from the active page was found.',
+        'NO_SUITABLE_TARGET_URL'
+      );
     }
-    const tabRecord = tracker.registerOpenedTab({ url });
+
+    let navResult = null;
+    if (typeof options?.tabNavigator === 'function') {
+      navResult = await options.tabNavigator(url, { active: Boolean(node.inputs?.active) });
+      if (navResult?.error || navResult?.status === 'failed') {
+        throw createToolExecutionError(
+          navResult.error || `Failed to open research tab for "${url}".`,
+          'TAB_CREATION_FAILED'
+        );
+      }
+    }
+
+    const tabRecord = tracker.registerOpenedTab({
+      url,
+      finalUrl: navResult?.finalUrl || url,
+      title: navResult?.title || null,
+      tabId: navResult?.tabId || null,
+      status: navResult?.status || 'loaded',
+      error: navResult?.error || null,
+    });
     return {
       tabId: tabRecord.tabId,
       url: tabRecord.url,
       title: tabRecord.title,
+      extractedContent: navResult?.extractedContent || null,
+    };
+  },
+  'browser.navigate': async ({ node, browserContext, resolvedInputs, options }) => {
+    const upstream = resolvedInputs?.inputRef;
+    const trackerTab = resolveTabRecordFromUpstream(upstream, options);
+    const url = selectDistinctTargetUrl({
+      inputUrl: node.inputs?.url,
+      upstreamRef: trackerTab || upstream,
+      activeTabUrl: browserContext?.activeTab?.url || null,
+    });
+    if (!url || !isSupportedWebUrl(url)) {
+      throw createToolExecutionError(
+        'navigate requires a valid target URL distinct from the active page.',
+        'INVALID_URL'
+      );
+    }
+    let navResult = null;
+    if (typeof options?.tabNavigator === 'function') {
+      navResult = await options.tabNavigator(url, { active: true });
+      if (navResult?.error || navResult?.status === 'failed') {
+        throw createToolExecutionError(
+          navResult.error || `Failed to navigate to "${url}".`,
+          'NAVIGATION_FAILED'
+        );
+      }
+    }
+    return {
+      tabId: trackerTab?.tabId || upstream?.tabId || (typeof upstream === 'string' ? upstream : null) || navResult?.tabId || 'tab-nav',
+      url,
+      finalUrl: navResult?.finalUrl || url,
+      title: navResult?.title || trackerTab?.title || upstream?.title || url,
+      status: navResult?.status || 'navigated',
+      extractedContent: navResult?.extractedContent || trackerTab?.extractedContent || upstream?.extractedContent || null,
     };
   },
   'browser.get_tabs': ({ browserContext, options }) => {
