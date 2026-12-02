@@ -411,6 +411,47 @@ async function searchAlgoliaHn(query, maxResults, timeoutMs) {
     }));
 }
 
+async function searchSerper(query, maxResults, timeoutMs, apiKey) {
+  const res = await fetch('https://google.serper.dev/search', {
+    method: 'POST',
+    headers: {
+      'X-API-KEY': apiKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      q: query,
+      num: Math.min(10, Math.max(6, maxResults * 3)),
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const err = new Error(`Serper search returned HTTP ${res.status}.`);
+    err.code = 'SERPER_HTTP_ERROR';
+    throw err;
+  }
+  const data = await res.json();
+  const organic = Array.isArray(data?.organic) ? data.organic : [];
+  const mapped = organic
+    .filter((item) => item?.link && isSupportedWebUrl(item.link))
+    .map((item) => ({
+      title: item.title || item.link,
+      url: item.link,
+      snippet: item.snippet || '',
+      publishedAt: item.date || null,
+    }));
+
+  if (data?.answerBox?.link && isSupportedWebUrl(data.answerBox.link)) {
+    mapped.unshift({
+      title: data.answerBox.title || data.answerBox.link,
+      url: data.answerBox.link,
+      snippet: data.answerBox.snippet || data.answerBox.answer || '',
+      publishedAt: null,
+    });
+  }
+
+  return mapped;
+}
+
 export function rankAndFilterSearchResultsWithDiagnostics(
   rawResults,
   { query, maxResults = 3, preferOfficialDocs = false, needsFreshInfo = false, researchContext = null } = {}
@@ -608,11 +649,46 @@ export async function performWebSearch(
     };
   }
 
+  const serperApiKey = String(options.serperApiKey ?? process.env.SERPER_API_KEY ?? '').trim();
+
   const runPublicSearch = async (q) => {
-    const [officialSettled, hnSettled, ddgSettled, wikiSettled] = await Promise.allSettled([
+    const officialPromise =
       preferOfficialDocs && catalogEntry
         ? searchOfficialDocsForQuery(q, catalogEntry, timeoutMs)
-        : Promise.resolve([]),
+        : Promise.resolve([]);
+
+    if (serperApiKey) {
+      const [officialSettled, serperSettled] = await Promise.allSettled([
+        officialPromise,
+        searchSerper(q, maxResults, timeoutMs, serperApiKey),
+      ]);
+      const officialHits = officialSettled.status === 'fulfilled' ? officialSettled.value : [];
+      const serperHits = serperSettled.status === 'fulfilled' ? serperSettled.value : [];
+      const combinedSerper = [...officialHits, ...serperHits];
+
+      if (combinedSerper.length > 0) {
+        const { results: rankedHits, rejected } = rankAndFilterSearchResultsWithDiagnostics(
+          combinedSerper,
+          {
+            query: q,
+            maxResults,
+            preferOfficialDocs,
+            needsFreshInfo,
+            researchContext,
+          }
+        );
+        if (rankedHits.length > 0) {
+          return {
+            rawCount: combinedSerper.length,
+            rankedHits,
+            rejected,
+          };
+        }
+      }
+    }
+
+    const [officialSettled, hnSettled, ddgSettled, wikiSettled] = await Promise.allSettled([
+      officialPromise,
       searchAlgoliaHn(q, maxResults, timeoutMs),
       searchDuckDuckGoInstant(q, timeoutMs),
       searchWikipedia(q, maxResults, timeoutMs),

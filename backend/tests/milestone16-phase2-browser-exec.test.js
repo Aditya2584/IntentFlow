@@ -354,3 +354,80 @@ test('M16-P2-11: processIntentCommand auto-executes 7-node browser+data.compare 
   assert.equal(res.finalResponse?.sourceUrls?.length, 2);
   assert.equal(res.finalResponse?.sources?.length, 2);
 });
+
+test('M16-P2-12: performWebSearch uses Serper API when serperApiKey is set and falls back on HTTP error', async () => {
+  const { performWebSearch } = await import('../src/services/execution/web-search.service.js');
+  const origFetch = globalThis.fetch;
+  const calls = [];
+
+  try {
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), headers: init?.headers || {} });
+      if (String(url) === 'https://google.serper.dev/search') {
+        assert.equal(init.method, 'POST');
+        assert.equal(init.headers['X-API-KEY'], 'test-serper-key');
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Best Gaming Phones Under 30000 in India',
+                link: 'https://www.91mobiles.com/list-of-phones/best-gaming-phones-under-30000',
+                snippet: 'Top gaming phones under Rs 30,000 including iQOO Neo, Poco X6 Pro, Realme GT.',
+                position: 1,
+              },
+              {
+                title: 'Top 5 Gaming Smartphones Under Rs 30,000',
+                link: 'https://www.smartprix.com/bytes/best-gaming-phones-under-30000/',
+                snippet: 'Compare Snapdragon and Dimensity gaming phones under 30K.',
+                position: 2,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fallback URL called: ${url}`);
+    };
+
+    const res = await performWebSearch(
+      { query: 'best phones under 30000 gaming', maxResults: 3 },
+      { serperApiKey: 'test-serper-key' }
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://google.serper.dev/search');
+    assert.equal(res.urls.length, 2);
+    assert.ok(res.urls[0].includes('91mobiles.com'));
+
+    // Now test graceful fallback when Serper returns HTTP 500
+    calls.length = 0;
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      if (String(url) === 'https://google.serper.dev/search') {
+        return new Response('Server Error', { status: 500 });
+      }
+      if (String(url).includes('hn.algolia.com')) {
+        return new Response(
+          JSON.stringify({
+            hits: [
+              {
+                title: 'Best phones under 30000 gaming comparison',
+                url: 'https://example.org/gaming-phones-30000',
+                story_text: 'Best gaming phones under 30000.',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const fallbackRes = await performWebSearch(
+      { query: 'best phones under 30000 gaming', maxResults: 3 },
+      { serperApiKey: 'test-serper-key' }
+    );
+    assert.equal(fallbackRes.urls[0], 'https://example.org/gaming-phones-30000');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
