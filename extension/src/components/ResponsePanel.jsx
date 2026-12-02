@@ -216,16 +216,16 @@ export function ResponsePanel({ submissionState, onOpenSettings, onCancelExecuti
   const goalStatus = res.execution?.goalStatus || res.finalResponse?.goalStatus || null;
   const isExecutedCompleted = Boolean(
     res.execution?.executed &&
-      (execStatus === 'COMPLETED' ||
-        execStatus === 'PARTIAL' ||
-        execStatus === 'GOAL_COMPLETED' ||
-        execStatus === 'PARTIALLY_COMPLETED')
+    (execStatus === 'COMPLETED' ||
+      execStatus === 'PARTIAL' ||
+      execStatus === 'GOAL_COMPLETED' ||
+      execStatus === 'PARTIALLY_COMPLETED')
   );
   const isPartialExecution = Boolean(
     res.execution?.executed &&
-      (execStatus === 'PARTIAL' ||
-        execStatus === 'PARTIALLY_COMPLETED' ||
-        goalStatus === 'PARTIALLY_COMPLETED')
+    (execStatus === 'PARTIAL' ||
+      execStatus === 'PARTIALLY_COMPLETED' ||
+      goalStatus === 'PARTIALLY_COMPLETED')
   );
   const isExecutionFailed = Boolean(
     res.execution?.executed && (execStatus === 'FAILED' || execStatus === 'EXECUTION_FAILED')
@@ -336,11 +336,11 @@ export function ResponsePanel({ submissionState, onOpenSettings, onCancelExecuti
               Array.isArray(table.subjectColumns) && table.subjectColumns.length > 0
                 ? table.subjectColumns
                 : (table.columns || []).slice(1).map((label, i) => ({
-                    sourceId: `COL-${i + 1}`,
-                    label,
-                    sourceUrl: null,
-                    domain: null,
-                  }));
+                  sourceId: `COL-${i + 1}`,
+                  label,
+                  sourceUrl: null,
+                  domain: null,
+                }));
 
             return (
               <div className="space-y-1.5">

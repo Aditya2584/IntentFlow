@@ -934,14 +934,14 @@ export async function executeReadOnlyBrowserWorkflow(
     const searchNodeRes = nodeResults.find((r) => r.status === 'COMPLETED' && r.toolId === 'browser.search_web');
     const searchSummary = searchNodeRes?.output
       ? {
-          query: searchNodeRes.output.query,
-          retriedQuery: searchNodeRes.output.retriedQuery || null,
-          provider: searchNodeRes.output.provider,
-          searchPerformed: Boolean(searchNodeRes.output.searchPerformed),
-          officialDocsRequested: Boolean(searchNodeRes.output.officialDocsRequested),
-          officialDocsUnavailable: Boolean(searchNodeRes.output.officialDocsUnavailable),
-          results: searchNodeRes.output.results || [],
-        }
+        query: searchNodeRes.output.query,
+        retriedQuery: searchNodeRes.output.retriedQuery || null,
+        provider: searchNodeRes.output.provider,
+        searchPerformed: Boolean(searchNodeRes.output.searchPerformed),
+        officialDocsRequested: Boolean(searchNodeRes.output.officialDocsRequested),
+        officialDocsUnavailable: Boolean(searchNodeRes.output.officialDocsUnavailable),
+        results: searchNodeRes.output.results || [],
+      }
       : null;
     const workflowTabs = tabTracker.getTabsSnapshot();
 
