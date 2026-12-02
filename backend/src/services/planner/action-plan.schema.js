@@ -25,6 +25,9 @@ export const ACTION_TYPES = [
   'list_tabs',
   'get_selected_tabs',
   'open_tab',
+  'open_url',
+  'get_tabs',
+  'close_tab',
   'search_web',
   'navigate',
   'extract_content',
@@ -271,6 +274,48 @@ const searchWebStepSchema = z
       .object({
         query: z.string().trim().min(1).max(300),
         maxResults: z.number().int().min(1).max(10).default(5),
+        preferOfficialDocs: z.boolean().optional(),
+        needsFreshInfo: z.boolean().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+const openUrlStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('open_url'),
+    inputs: z
+      .object({
+        url: safeWebUrlSchema.nullable(),
+        purpose: z.string().trim().min(1).default('Open target research page'),
+        active: z.boolean().default(false),
+        includeActiveTab: z.boolean().default(false),
+      })
+      .strict(),
+  })
+  .strict();
+
+const getTabsStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('get_tabs'),
+    inputs: z
+      .object({
+        workflowOnly: z.boolean().default(true),
+      })
+      .strict(),
+  })
+  .strict();
+
+const closeTabStepSchema = z
+  .object({
+    ...baseStepFields,
+    action: z.literal('close_tab'),
+    inputs: z
+      .object({
+        tabId: z.string().trim().min(1).nullable().optional(),
+        cleanupPolicy: z.enum(['close_workflow_tabs', 'keep_open']).default('close_workflow_tabs'),
       })
       .strict(),
   })
@@ -503,6 +548,9 @@ export const actionStepZodSchema = z.discriminatedUnion('action', [
   listTabsStepSchema,
   getSelectedTabsStepSchema,
   openTabStepSchema,
+  openUrlStepSchema,
+  getTabsStepSchema,
+  closeTabStepSchema,
   searchWebStepSchema,
   navigateStepSchema,
   extractContentStepSchema,

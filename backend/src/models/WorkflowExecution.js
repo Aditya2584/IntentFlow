@@ -1,7 +1,30 @@
 import mongoose from 'mongoose';
 
-export const EXECUTION_STATUSES = ['RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED'];
-export const NODE_EXECUTION_STATUSES = ['PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED'];
+export const EXECUTION_STATUSES = [
+  'RUNNING',
+  'COMPLETED',
+  'GOAL_COMPLETED',
+  'VALIDATED',
+  'PARTIAL',
+  'PARTIALLY_COMPLETED',
+  'FAILED',
+  'EXECUTION_FAILED',
+  'SKIPPED',
+  'CANCELLED',
+  'BLOCKED',
+];
+export const NODE_EXECUTION_STATUSES = [
+  'PENDING',
+  'RUNNING',
+  'COMPLETED',
+  'NODE_COMPLETED',
+  'VALIDATED',
+  'OUTPUT_VALIDATED',
+  'FAILED',
+  'NODE_FAILED',
+  'SKIPPED',
+  'BLOCKED',
+];
 
 const nodeExecutionResultSchema = new mongoose.Schema(
   {
@@ -13,10 +36,32 @@ const nodeExecutionResultSchema = new mongoose.Schema(
       required: true,
       enum: NODE_EXECUTION_STATUSES,
     },
+    nodeStatus: {
+      type: String,
+      enum: ['NODE_COMPLETED', 'NODE_FAILED', 'SKIPPED', null],
+      default: null,
+    },
+    validationStatus: {
+      type: String,
+      enum: ['VALIDATED', 'OUTPUT_VALIDATED', 'FAILED', 'SKIPPED', null],
+      default: null,
+    },
+    outputValidationStatus: {
+      type: String,
+      enum: ['OUTPUT_VALIDATED', 'FAILED', 'SKIPPED', null],
+      default: null,
+    },
+    dependencyStatus: {
+      type: String,
+      enum: ['root', 'satisfied', 'blocked_by_upstream', null],
+      default: null,
+    },
+    retryCount: { type: Number, min: 0, default: 0 },
     startedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
     durationMs: { type: Number, min: 0, default: 0 },
     inputSummary: { type: mongoose.Schema.Types.Mixed, default: {} },
+    outputSummary: { type: mongoose.Schema.Types.Mixed, default: null },
     output: { type: mongoose.Schema.Types.Mixed, default: null },
     error: {
       code: { type: String, default: null },

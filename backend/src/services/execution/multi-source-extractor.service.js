@@ -1,4 +1,5 @@
 import { isSupportedWebUrl } from '../browser/browser-context.schema.js';
+import { assessTextAgainstResearchContext } from './research-context.service.js';
 
 const MAX_HTML_BYTES = 200 * 1024;
 const DEFAULT_CONCURRENCY = 3;
@@ -335,18 +336,50 @@ export async function readMultiplePages(
   const pages = await runWithConcurrency(sources, concurrency, async (source) => {
     const timestamp = new Date().toISOString();
     if (source.extractedContent && String(source.extractedContent).trim().length > 0) {
+      const preContent = String(source.extractedContent).trim().slice(0, maxCharsPerSource);
+      const preTitle = source.title || source.domain || source.url;
+      const preRelevance = options.researchContext
+        ? assessTextAgainstResearchContext(
+            { title: preTitle, url: source.url, text: preContent },
+            options.researchContext
+          )
+        : { relevant: true, score: 100, matchedEntities: [], reason: null };
+
+      if (!preRelevance.relevant) {
+        return {
+          sourceId: source.sourceId,
+          sourceKind: source.sourceKind,
+          url: source.url,
+          finalUrl: source.url,
+          title: preTitle,
+          domain: source.domain || null,
+          description: source.metadata?.description || null,
+          headings: source.metadata?.headings || [],
+          structuredData: source.metadata?.structuredData || null,
+          extractedContent: '',
+          extractionStatus: 'irrelevant',
+          relevanceAssessment: preRelevance,
+          timestamp,
+          error: {
+            code: 'IRRELEVANT_PAGE',
+            message: preRelevance.reason || 'Webpage content is unrelated to the research objective.',
+          },
+        };
+      }
+
       return {
         sourceId: source.sourceId,
         sourceKind: source.sourceKind,
         url: source.url,
         finalUrl: source.url,
-        title: source.title || source.domain || source.url,
+        title: preTitle,
         domain: source.domain || null,
         description: source.metadata?.description || null,
         headings: source.metadata?.headings || [],
         structuredData: source.metadata?.structuredData || null,
-        extractedContent: String(source.extractedContent).trim().slice(0, maxCharsPerSource),
+        extractedContent: preContent,
         extractionStatus: 'extracted',
+        relevanceAssessment: preRelevance,
         timestamp,
         error: null,
       };
@@ -376,18 +409,50 @@ export async function readMultiplePages(
         };
       }
 
+      const resolvedFinalUrl = fetched.finalUrl || source.url;
+      const resolvedTitle = fetched.title || source.title;
+      const relevanceAssessment = options.researchContext
+        ? assessTextAgainstResearchContext(
+            { title: resolvedTitle, url: resolvedFinalUrl, text: content },
+            options.researchContext
+          )
+        : { relevant: true, score: 100, matchedEntities: [], reason: null };
+
+      if (!relevanceAssessment.relevant) {
+        return {
+          sourceId: source.sourceId,
+          sourceKind: source.sourceKind,
+          url: source.url,
+          finalUrl: resolvedFinalUrl,
+          title: resolvedTitle,
+          domain: fetched.domain || source.domain,
+          description: fetched.description || null,
+          headings: fetched.headings || [],
+          structuredData: fetched.structuredData || null,
+          extractedContent: '',
+          extractionStatus: 'irrelevant',
+          relevanceAssessment,
+          timestamp,
+          error: {
+            code: 'IRRELEVANT_PAGE',
+            message: relevanceAssessment.reason || 'Loaded webpage content is unrelated to the research objective.',
+          },
+        };
+      }
+
       return {
         sourceId: source.sourceId,
         sourceKind: source.sourceKind,
         url: source.url,
-        finalUrl: fetched.finalUrl || source.url,
-        title: fetched.title || source.title,
+        finalUrl: resolvedFinalUrl,
+        title: resolvedTitle,
         domain: fetched.domain || source.domain,
         description: fetched.description || null,
         headings: fetched.headings || [],
         structuredData: fetched.structuredData || null,
         extractedContent: content,
         extractionStatus: 'extracted',
+        relevanceAssessment,
         timestamp,
         error: null,
       };
@@ -416,9 +481,15 @@ export async function readMultiplePages(
   });
 
   const succeeded = pages.filter((p) => p.extractionStatus === 'extracted');
+  const irrelevantPages = pages.filter((p) => p.extractionStatus === 'irrelevant');
   if (succeeded.length === 0) {
-    const err = new Error('All target webpages failed extraction or were restricted.');
-    err.code = 'ALL_SOURCES_FAILED';
+    const onlyIrrelevant = irrelevantPages.length > 0 && irrelevantPages.length === pages.length;
+    const err = new Error(
+      onlyIrrelevant
+        ? 'None of the opened webpages matched the requested research objective.'
+        : 'All target webpages failed extraction, were irrelevant, or were restricted.'
+    );
+    err.code = onlyIrrelevant ? 'NO_RELEVANT_PAGES_EXTRACTED' : 'ALL_SOURCES_FAILED';
     throw err;
   }
 
@@ -427,5 +498,11 @@ export async function readMultiplePages(
     sourceUrls: succeeded.map((p) => p.url),
     succeededCount: succeeded.length,
     failedCount: pages.length - succeeded.length,
+    irrelevantCount: irrelevantPages.length,
+    rejectionReasons: irrelevantPages.map((p) => ({
+      url: p.url,
+      title: p.title,
+      reason: p.error?.message || 'Irrelevant page content',
+    })),
   };
 }

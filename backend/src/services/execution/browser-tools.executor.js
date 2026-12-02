@@ -1,6 +1,8 @@
 import { isSupportedWebUrl } from '../browser/browser-context.schema.js';
 import { collectMultipleSources, readMultiplePages } from './multi-source-extractor.service.js';
 import { compareExtractedSources, extractStructuredForSources } from './comparison-engine.service.js';
+import { performWebSearch } from './web-search.service.js';
+import { createWorkflowTabTracker } from './tab-manager.service.js';
 
 export const READ_ONLY_BROWSER_TOOL_IDS = Object.freeze([
   'browser.get_active_tab',
@@ -12,6 +14,11 @@ export const READ_ONLY_BROWSER_TOOL_IDS = Object.freeze([
   'browser.read_multiple_pages',
   'browser.extract_structured_information',
   'browser.compare_sources',
+  'browser.search_web',
+  'browser.open_url',
+  'browser.open_tab',
+  'browser.get_tabs',
+  'browser.close_tab',
 ]);
 
 const READ_ONLY_BROWSER_TOOL_SET = new Set(READ_ONLY_BROWSER_TOOL_IDS);
@@ -229,6 +236,7 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
         criteria: node.inputs?.criteria || [],
         objective: node.inputs?.objective || 'Extract structured attributes',
         command,
+        researchContext: options?.researchContext || null,
       },
       options
     );
@@ -237,16 +245,147 @@ export const READ_ONLY_BROWSER_EXECUTORS = Object.freeze({
     const upstream = validateUpstreamRefOutput(node, resolvedInputs);
     const structuredSources = Array.isArray(upstream) ? upstream : upstream?.structuredSources || [];
     const failedSources = upstream?.failedSources || [];
+    const rejectedSources = upstream?.rejectedSources || [];
     return compareExtractedSources(
       {
         structuredSources,
         failedSources,
+        rejectedSources,
         criteria: node.inputs?.criteria || upstream?.criteria || [],
         objective: node.inputs?.objective || 'Compare sources',
         recommend: Boolean(node.inputs?.recommend),
+        researchContext: options?.researchContext || null,
       },
       options
     );
+  },
+  'browser.search_web': async ({ node, options }) => {
+    return performWebSearch(
+      {
+        query: node.inputs?.query || '',
+        maxResults: node.inputs?.maxResults || 3,
+        preferOfficialDocs: Boolean(node.inputs?.preferOfficialDocs),
+        needsFreshInfo: Boolean(node.inputs?.needsFreshInfo),
+      },
+      options
+    );
+  },
+  'browser.open_url': async ({ node, browserContext, resolvedInputs, options }) => {
+    const tracker =
+      options?.tabTracker ||
+      createWorkflowTabTracker({
+        maxTabs: 5,
+        originalActiveTab: browserContext?.activeTab || null,
+      });
+
+    const upstreamUrls = Array.isArray(resolvedInputs?.inputRef)
+      ? resolvedInputs.inputRef
+      : Array.isArray(resolvedInputs?.inputRef?.urls)
+        ? resolvedInputs.inputRef.urls
+        : [];
+    const directUrls = node.inputs?.url ? [node.inputs.url] : [];
+    const candidateUrls = Array.from(new Set([...directUrls, ...upstreamUrls])).filter((u) =>
+      isSupportedWebUrl(u)
+    );
+
+    const openedTabs = [];
+    const sources = [];
+
+    if (
+      node.inputs?.includeActiveTab === true &&
+      browserContext?.activeTab &&
+      browserContext.activeTab.accessStatus !== 'restricted'
+    ) {
+      const t = browserContext.activeTab;
+      sources.push({
+        sourceId: 'SRC-ACTIVE',
+        sourceKind: 'active_tab',
+        tabId: t.tabId,
+        url: t.url,
+        title: t.title || t.url,
+        domain: t.metadata?.domain || new URL(t.url).hostname,
+        extractedContent: t.extractedContent || null,
+        metadata: t.metadata || null,
+        extractionStatus: t.extractedContent ? 'extracted' : 'not_requested',
+        timestamp: browserContext.timestamp || new Date().toISOString(),
+        error: null,
+      });
+    }
+
+    for (const url of candidateUrls) {
+      let navResult = null;
+      if (typeof options?.tabNavigator === 'function') {
+        navResult = await options.tabNavigator(url, { active: false });
+      }
+      const tabRecord = tracker.registerOpenedTab({
+        url,
+        finalUrl: navResult?.finalUrl || url,
+        title: navResult?.title || null,
+        tabId: navResult?.tabId || null,
+        status: navResult?.status || 'loaded',
+        error: navResult?.error || null,
+      });
+      openedTabs.push(tabRecord);
+      sources.push({
+        sourceId: tabRecord.sourceId,
+        sourceKind: 'workflow_tab',
+        tabId: tabRecord.tabId,
+        url: tabRecord.url,
+        title: tabRecord.title,
+        domain: new URL(tabRecord.url).hostname,
+        extractedContent: navResult?.extractedContent || null,
+        metadata: null,
+        extractionStatus: navResult?.extractedContent ? 'extracted' : 'not_requested',
+        timestamp: tabRecord.openedAt,
+        error: tabRecord.error,
+      });
+    }
+
+    return {
+      tabs: openedTabs,
+      sources,
+      sourceUrls: sources.map((s) => s.url),
+      urls: candidateUrls,
+    };
+  },
+  'browser.open_tab': async ({ node, browserContext, options }) => {
+    const tracker =
+      options?.tabTracker ||
+      createWorkflowTabTracker({
+        maxTabs: 5,
+        originalActiveTab: browserContext?.activeTab || null,
+      });
+    const url = node.inputs?.url;
+    if (!url || !isSupportedWebUrl(url)) {
+      throw createToolExecutionError('open_tab requires a valid http:// or https:// URL.', 'INVALID_URL');
+    }
+    const tabRecord = tracker.registerOpenedTab({ url });
+    return {
+      tabId: tabRecord.tabId,
+      url: tabRecord.url,
+      title: tabRecord.title,
+    };
+  },
+  'browser.get_tabs': ({ browserContext, options }) => {
+    const trackerTabs = options?.tabTracker ? options.tabTracker.getTabsSnapshot() : [];
+    const selected = Array.isArray(browserContext?.selectedTabs) ? browserContext.selectedTabs : [];
+    const tabs = [...trackerTabs, ...selected];
+    return {
+      tabs,
+      count: tabs.length,
+    };
+  },
+  'browser.close_tab': ({ node, options }) => {
+    const tracker = options?.tabTracker;
+    if (!tracker) {
+      return { closedTabs: [], count: 0 };
+    }
+    if (node.inputs?.tabId) {
+      const closed = tracker.closeWorkflowTab(node.inputs.tabId);
+      return { closedTabs: [closed], count: 1 };
+    }
+    const closedTabs = tracker.closeAllWorkflowTabs();
+    return { closedTabs, count: closedTabs.length };
   },
 });
 

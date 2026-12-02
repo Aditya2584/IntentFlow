@@ -15,6 +15,7 @@ import {
   canAutoExecuteReadOnlyBrowserWorkflow,
   executeReadOnlyBrowserWorkflow,
 } from '../execution/workflow-executor.service.js';
+import { buildResearchContext } from '../execution/research-context.service.js';
 
 const DEFAULT_GEMINI_MAX_RETRIES = Number.parseInt(process.env.GEMINI_MAX_RETRIES || '2', 10);
 const DEFAULT_RETRY_BASE_DELAY_MS = 300;
@@ -430,6 +431,13 @@ export async function processIntentCommand(command, principal, options = {}) {
           })
         : options.synthesizer;
 
+    const researchContext =
+      options.researchContext ||
+      buildResearchContext({
+        command: typeof command === 'string' ? command.trim() : '',
+        intent: analysis.resolvedIntent,
+      });
+
     execution = await executeReadOnlyBrowserWorkflow(
       {
         workflow,
@@ -441,6 +449,7 @@ export async function processIntentCommand(command, principal, options = {}) {
       },
       {
         ...options,
+        researchContext,
         synthesizer: offlineFallbackSynthesizer,
       }
     );

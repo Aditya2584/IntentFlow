@@ -491,6 +491,9 @@ function assessSingleAction(step, context) {
     case 'list_tabs':
     case 'get_selected_tabs':
     case 'open_tab':
+    case 'open_url':
+    case 'get_tabs':
+    case 'close_tab':
     case 'search_web':
     case 'navigate':
     case 'extract_content':

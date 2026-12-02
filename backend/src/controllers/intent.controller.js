@@ -1,5 +1,6 @@
 import { processIntentCommand } from '../services/intent/intent.service.js';
 import { validateBrowserContext } from '../services/browser/browser-context.validator.js';
+import { cancelWorkflowExecution } from '../services/execution/workflow-executor.service.js';
 
 const MAX_COMMAND_LENGTH = 2000;
 
@@ -144,4 +145,23 @@ export async function receiveIntent(req, res, next) {
   } catch (error) {
     return next(error);
   }
+}
+
+export async function cancelIntentExecution(req, res) {
+  const executionId = typeof req.body?.executionId === 'string' ? req.body.executionId.trim() : '';
+  if (!executionId) {
+    return res.status(400).json({
+      status: 'error',
+      code: 'VALIDATION_ERROR',
+      message: 'executionId is required to cancel a running workflow.',
+    });
+  }
+  const result = cancelWorkflowExecution(executionId);
+  return res.status(200).json({
+    status: result.cancelled ? 'cancelled' : 'not_running',
+    message: result.cancelled
+      ? 'Workflow execution cancellation requested.'
+      : result.reason,
+    data: result,
+  });
 }

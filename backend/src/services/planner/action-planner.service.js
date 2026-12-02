@@ -310,6 +310,7 @@ function planBrowserSteps(intent, browserContext, startIndex) {
     !sr.requires_new_tab &&
     !hints.interaction_actions?.includes('click') &&
     !hints.interaction_actions?.includes('filter') &&
+    (!sr.requires_existing_tab || !hints.interaction_actions?.includes('navigate')) &&
     (uniqueExplicitUrls.length >= 2 ||
       (additionalExplicitUrls.length >= 1 && (sr.requires_existing_tab || hasActiveTab || selectedTabsCount >= 1)) ||
       (selectedTabsCount >= 2 && !sr.requires_web_search) ||
@@ -368,6 +369,121 @@ function planBrowserSteps(intent, browserContext, startIndex) {
         idx++,
         'compare_sources',
         'Compare extracted attributes, differences, missing info, and conflicts across sources',
+        {
+          criteria,
+          objective: extractionGoal,
+          recommend: /\b(recommend|best|which\s+should|better)\b/i.test(
+            `${extractionGoal} ${intent.interpretation_summary}`
+          ),
+        },
+        [extractStep.stepId],
+        'comparison_result'
+      );
+      steps.push(compareStep);
+      producerStepIds.push(compareStep.stepId);
+    } else {
+      producerStepIds.push(extractStep.stepId);
+    }
+
+    return { steps, nextIndex: idx, producerStepIds };
+  }
+
+  // Milestone 15: Autonomous web search + controlled tab navigation + M14 extraction/comparison
+  const isAutonomousWebResearch =
+    intent.task_category === 'BROWSER_RESEARCH' &&
+    !sr.requires_backend_data &&
+    !intent.communication?.requested &&
+    selectedTabsCount === 0 &&
+    !hints.interaction_actions?.includes('click') &&
+    !hints.interaction_actions?.includes('filter') &&
+    (!sr.requires_existing_tab || !hints.interaction_actions?.includes('navigate')) &&
+    (sr.requires_web_search || (hints.search_queries?.length || 0) > 0) &&
+    uniqueExplicitUrls.length === 0;
+
+  if (isAutonomousWebResearch) {
+    const query = hints.search_queries?.[0] || intent.interpretation_summary;
+    const criteria = extractComparisonCriteria(intent, extractionGoal);
+    const wantsCompare =
+      intent.operations.some((op) => op.type === 'compare') ||
+      intent.expected_result_type === 'comparison' ||
+      /\b(compare|comparison|versus|vs\.?|alternatives?|differences?)\b/i.test(
+        `${extractionGoal} ${intent.interpretation_summary}`
+      );
+    const preferOfficialDocs = /\b(official|documentation|docs|react|mongodb|nextjs|nodejs|python|mdn|api|reference|guide)\b/i.test(
+      `${query} ${extractionGoal} ${intent.interpretation_summary}`
+    );
+    const needsFreshInfo = /\b(recent|latest|current|new|2025|2026|developments|news|trends)\b/i.test(
+      `${query} ${extractionGoal} ${intent.interpretation_summary}`
+    );
+    const maxResults =
+      typeof hints.comparison_targets === 'number' && hints.comparison_targets > 0
+        ? Math.min(5, hints.comparison_targets + (hasActiveTab ? 0 : 1))
+        : wantsCompare
+          ? 3
+          : 3;
+
+    const searchStep = buildStep(
+      idx++,
+      'search_web',
+      `Search public web for: "${query}"`,
+      {
+        query,
+        maxResults,
+        preferOfficialDocs,
+        needsFreshInfo,
+      },
+      [],
+      'search_results'
+    );
+    steps.push(searchStep);
+
+    const openUrlStep = buildStep(
+      idx++,
+      'open_url',
+      'Open discovered search result URLs in controlled workflow tabs',
+      {
+        url: null,
+        purpose: extractionGoal,
+        active: false,
+        includeActiveTab: Boolean(sr.requires_existing_tab),
+      },
+      [searchStep.stepId],
+      'browser_tab_list'
+    );
+    steps.push(openUrlStep);
+
+    const readStep = buildStep(
+      idx++,
+      'read_multiple_pages',
+      'Extract readable content independently from discovered pages',
+      {
+        maxCharsPerSource: 10000,
+        concurrency: 3,
+        timeoutMs: 10000,
+      },
+      [openUrlStep.stepId],
+      'extracted_content'
+    );
+    steps.push(readStep);
+
+    const extractStep = buildStep(
+      idx++,
+      'extract_structured_information',
+      `Extract structured source-attributed information (${extractionGoal})`,
+      {
+        criteria,
+        objective: extractionGoal,
+      },
+      [readStep.stepId],
+      'extracted_content'
+    );
+    steps.push(extractStep);
+
+    if (wantsCompare) {
+      const compareStep = buildStep(
+        idx++,
+        'compare_sources',
+        'Compare extracted attributes, differences, missing info, and conflicts across discovered sources',
         {
           criteria,
           objective: extractionGoal,

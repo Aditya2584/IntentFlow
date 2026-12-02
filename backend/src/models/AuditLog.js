@@ -18,6 +18,7 @@ export const AUDIT_EVENT_TYPES = [
   'WORKFLOW_EXECUTED',
   'WORKFLOW_EXECUTION_FAILED',
   'WORKFLOW_EXECUTION_SKIPPED',
+  'WORKFLOW_EXECUTION_CANCELLED',
 ];
 
 const auditLogSchema = new mongoose.Schema(
